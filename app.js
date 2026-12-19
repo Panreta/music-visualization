@@ -546,6 +546,8 @@
         if (Math.random() < 0.5) spawnShootingStar();
       } else if (scene === 'brownian') {
         brownKick = 1;   // temperature spike
+      } else if (scene === 'attractor') {
+        beatAttractor(t);
       } else if (t - lifeLastSeed > 1.5) {
         beatLife();
       }
@@ -1440,6 +1442,315 @@
     ctx.drawImage(btrail, 0, 0, W, H);
   }
 
+  // ---------- Scene: strange attractors ----------
+  // Chaotic ordinary differential equations in 3-D. Each time the scene
+  // appears it picks one system at random. About 1,500 particles start on the
+  // attractor and are stepped with 4th-order Runge–Kutta; their fading trails
+  // draw its shape, slowly turning in perspective. The music bends one
+  // parameter of the system (shown live in the label), loudness makes time
+  // run faster, and beats drop a tight knot of particles somewhere on the
+  // attractor that unravels (sensitive dependence on initial conditions).
+  // Click to drop such a knot where you clicked; drag to turn the view.
+  const ATTR_N = 1500;
+  const ATTR_GROUPS = 6;
+  const atrail = document.createElement('canvas');
+  const actx2 = atrail.getContext('2d');
+  const attr = [];
+  let attrModel = null;
+  let attrRef = [];              // sample points along one long trajectory
+  let attrC = [0, 0, 0], attrR = 1;
+  let attrYaw = 0, attrPitch = 0.35, attrSpin = 0;
+  let attrKick = 0, attrLastKnot = 0, attrLabelAt = 0;
+
+  // Each model: f(s, d, k) writes ds/dt into d, where k (0…1) is how far the
+  // music has bent its parameter; param(k) is the label text for it.
+  const ATTR_MODELS = [
+    {
+      name: 'Lorenz attractor',
+      eq: 'ẋ = σ(y − x),  ẏ = x(ρ − z) − y,  ż = xy − βz',
+      start: [1, 1, 20], speed: 0.45, h: 0.006,
+      rho: (k) => 28 + k * 14,
+      param(k) { return `σ = 10,  β = 8/3,  ρ = ${this.rho(k).toFixed(1)}`; },
+      f(s, d, k) {
+        const [x, y, z] = s, r = this.rho(k);
+        d[0] = 10 * (y - x); d[1] = x * (r - z) - y; d[2] = x * y - (8 / 3) * z;
+      },
+    },
+    {
+      name: 'Rössler attractor',
+      eq: 'ẋ = −y − z,  ẏ = x + ay,  ż = b + z(x − c)',
+      start: [1, 1, 0], speed: 2.6, h: 0.02,
+      c: (k) => 5.7 + k * 4,
+      param(k) { return `a = 0.2,  b = 0.2,  c = ${this.c(k).toFixed(2)}`; },
+      f(s, d, k) {
+        const [x, y, z] = s;
+        d[0] = -y - z; d[1] = x + 0.2 * y; d[2] = 0.2 + z * (x - this.c(k));
+      },
+    },
+    {
+      name: 'Aizawa attractor',
+      eq: 'ẋ = (z − b)x − dy,  ẏ = dx + (z − b)y,  ż = c + az − z³/3 − (x² + y²)(1 + ez) + fzx³',
+      start: [0.1, 0, 0], speed: 1.3, h: 0.01,
+      a: (k) => 0.95 + k * 0.05,
+      param(k) { return `a = ${this.a(k).toFixed(3)},  b = 0.7,  c = 0.6,  d = 3.5,  e = 0.25,  f = 0.1`; },
+      f(s, d, k) {
+        const [x, y, z] = s, a = this.a(k);
+        d[0] = (z - 0.7) * x - 3.5 * y;
+        d[1] = 3.5 * x + (z - 0.7) * y;
+        d[2] = 0.6 + a * z - z * z * z / 3 - (x * x + y * y) * (1 + 0.25 * z) + 0.1 * z * x * x * x;
+      },
+    },
+    {
+      name: 'Thomas’ cyclically symmetric attractor',
+      eq: 'ẋ = sin y − bx,  ẏ = sin z − by,  ż = sin x − bz',
+      start: [0.1, 0, 0], speed: 5, h: 0.05,
+      b: (k) => 0.18 - k * 0.005,
+      param(k) { return `b = ${this.b(k).toFixed(4)}`; },
+      f(s, d, k) {
+        const [x, y, z] = s, b = this.b(k);
+        d[0] = Math.sin(y) - b * x; d[1] = Math.sin(z) - b * y; d[2] = Math.sin(x) - b * z;
+      },
+    },
+    {
+      name: 'Halvorsen attractor',
+      eq: 'ẋ = −ax − 4y − 4z − y²  (and cyclically for y, z)',
+      start: [-1.48, -1.51, 2.04], speed: 0.9, h: 0.006,
+      a: (k) => 1.4 - k * 0.15,
+      param(k) { return `a = ${this.a(k).toFixed(3)}`; },
+      f(s, d, k) {
+        const [x, y, z] = s, a = this.a(k);
+        d[0] = -a * x - 4 * y - 4 * z - y * y;
+        d[1] = -a * y - 4 * z - 4 * x - z * z;
+        d[2] = -a * z - 4 * x - 4 * y - x * x;
+      },
+    },
+    {
+      name: 'Chen attractor',
+      eq: 'ẋ = a(y − x),  ẏ = (c − a)x − xz + cy,  ż = xy − bz',
+      start: [-0.1, 0.5, -0.6], speed: 0.3, h: 0.003,
+      c: (k) => 28 - k * 4,
+      param(k) { return `a = 35,  b = 3,  c = ${this.c(k).toFixed(2)}`; },
+      f(s, d, k) {
+        const [x, y, z] = s, c = this.c(k);
+        d[0] = 35 * (y - x); d[1] = (c - 35) * x - x * z + c * y; d[2] = x * y - 3 * z;
+      },
+    },
+  ];
+
+  // One RK4 step of size h, in place
+  const rk = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]], rtmp = [0, 0, 0];
+  function rk4(m, s, h, k) {
+    const [k1, k2, k3, k4] = rk;
+    m.f(s, k1, k);
+    for (let i = 0; i < 3; i++) rtmp[i] = s[i] + k1[i] * h / 2;
+    m.f(rtmp, k2, k);
+    for (let i = 0; i < 3; i++) rtmp[i] = s[i] + k2[i] * h / 2;
+    m.f(rtmp, k3, k);
+    for (let i = 0; i < 3; i++) rtmp[i] = s[i] + k3[i] * h;
+    m.f(rtmp, k4, k);
+    for (let i = 0; i < 3; i++) s[i] += (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]) * h / 6;
+  }
+
+  // Rotate (yaw about the vertical axis, then pitch) and project with a mild
+  // perspective. Writes screen x, y and depth into p.sx, p.sy, p.depth.
+  let cy0 = 1, sy0 = 0, cp0 = 1, sp0 = 0, attrScale = 1;
+  function attrView() {
+    cy0 = Math.cos(attrYaw); sy0 = Math.sin(attrYaw);
+    cp0 = Math.cos(attrPitch); sp0 = Math.sin(attrPitch);
+    attrScale = unit() * 0.4 / attrR;
+  }
+  function project(p) {
+    const x = p.s[0] - attrC[0], y = p.s[1] - attrC[1], z = p.s[2] - attrC[2];
+    const X = x * cy0 - y * sy0;
+    const Y = x * sy0 + y * cy0;
+    const Zs = z * cp0 - Y * sp0;      // screen up
+    const D = Y * cp0 + z * sp0;       // depth, positive = away
+    const persp = 1 / (1 + 0.25 * D / attrR);
+    p.sx = W / 2 + X * attrScale * persp;
+    p.sy = H / 2 - Zs * attrScale * persp;
+    p.depth = D / attrR;
+  }
+
+  function resizeAttrTrail() {
+    atrail.width = Math.max(1, Math.round(W));
+    atrail.height = Math.max(1, Math.round(H));
+  }
+  window.addEventListener('resize', resizeAttrTrail);
+  resizeAttrTrail();
+
+  const attrBad = (s) => !(Math.abs(s[0] - attrC[0]) < attrR * 6 && Math.abs(s[1] - attrC[1]) < attrR * 6 && Math.abs(s[2] - attrC[2]) < attrR * 6);
+  function attrReseed(p) {
+    const r = attrRef[(Math.random() * attrRef.length) | 0];
+    p.s[0] = r[0]; p.s[1] = r[1]; p.s[2] = r[2];
+    p.hot = 0;
+  }
+
+  // Pick a system at random (never the same twice in a row), trace one long
+  // trajectory to learn its size, and start the particles along it
+  function pickAttractor() {
+    let m;
+    do m = ATTR_MODELS[(Math.random() * ATTR_MODELS.length) | 0];
+    while (m === attrModel && ATTR_MODELS.length > 1);
+    attrModel = m;
+    const s = m.start.slice();
+    for (let i = 0; i < 3000; i++) rk4(m, s, m.h, 0);
+    attrRef = [];
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < 30000; i++) {
+      rk4(m, s, m.h, 0);
+      if (i % 10 === 0) attrRef.push(s.slice());
+      for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], s[a]); hi[a] = Math.max(hi[a], s[a]); }
+    }
+    attrC = [0, 1, 2].map((a) => (lo[a] + hi[a]) / 2);
+    attrR = 0;
+    for (const r of attrRef) attrR = Math.max(attrR, Math.hypot(r[0] - attrC[0], r[1] - attrC[1], r[2] - attrC[2]));
+    attrR = attrR * 0.9 || 1;
+    attrYaw = Math.random() * Math.PI * 2;
+    attrPitch = 0.25 + Math.random() * 0.3;
+    attrSpin = 0;
+    attr.length = 0;
+    for (let i = 0; i < ATTR_N; i++) {
+      const p = { g: i % ATTR_GROUPS, s: [0, 0, 0], hot: 0 };
+      attrReseed(p);
+      attr.push(p);
+    }
+    actx2.clearRect(0, 0, atrail.width, atrail.height);
+    attrLabelAt = 0;
+    modelText.innerHTML = `<strong>${m.name}</strong><span>${m.eq}</span><span id="attrParam">${m.param(0)}</span>`;
+  }
+
+  // A tight knot of particles placed around one point. Chaos pulls them apart
+  // along the attractor within seconds.
+  function attrKnot(center, n) {
+    for (let i = 0; i < n; i++) {
+      const p = attr[(Math.random() * attr.length) | 0];
+      for (let a = 0; a < 3; a++) p.s[a] = center[a] + gauss() * attrR * 0.004;
+      p.hot = 1;
+      p.jump = true;
+    }
+  }
+  function beatAttractor(t) {
+    attrKick = 1;
+    if (t - attrLastKnot > 0.6 && attrRef.length) {
+      attrLastKnot = t;
+      attrKnot(attrRef[(Math.random() * attrRef.length) | 0], 50 + Math.round(mood.level * 60));
+    }
+  }
+  // Click: find the point of the attractor drawn nearest to the click
+  function knotAttractorAt(x, y) {
+    if (!attrRef.length) return;
+    attrView();
+    let best = null, bd = Infinity;
+    const q = { s: null };
+    for (let i = 0; i < attrRef.length; i += 3) {
+      q.s = attrRef[i];
+      project(q);
+      const d = (q.sx - x) ** 2 + (q.sy - y) ** 2;
+      if (d < bd) { bd = d; best = attrRef[i]; }
+    }
+    if (best) attrKnot(best, 160);
+  }
+  function dragAttractor(dx, dy) {
+    attrYaw += dx * 0.006;
+    attrPitch = Math.max(-1.3, Math.min(1.3, attrPitch + dy * 0.006));
+  }
+
+  let attrK = 0;
+  function updateAndDrawAttractor(t, dt) {
+    if (!attrModel) return;
+    const m = attrModel;
+    const live = isLive();
+    const h = hue + tone * 140;
+    attrKick = Math.max(0, attrKick - dt * 2);
+
+    // Bass bends the parameter (slowly, so the shape morphs rather than jumps)
+    attrK = follow(attrK, live ? Math.min(1, mood.bass * 1.4) : 0, 0.8, 0.4, dt);
+    // Mids spin the view; drag turns it by hand
+    attrSpin = follow(attrSpin, 0.05 + mood.mid * 0.35, 1, 1, dt);
+    if (!pointerDown) attrYaw += attrSpin * dt;
+
+    if (t - attrLabelAt > 0.15) {
+      attrLabelAt = t;
+      const el = document.getElementById('attrParam');
+      if (el) el.textContent = m.param(attrK);
+    }
+
+    // Simulated time per second: louder music and beats make it run faster
+    const adv = m.speed * dt * (0.7 + mood.level * 1.6 + attrKick * 0.8);
+    const steps = Math.max(1, Math.min(12, Math.ceil(adv / m.h)));
+    const hs = adv / steps;
+
+    attrView();
+    actx2.globalCompositeOperation = 'destination-out';
+    actx2.fillStyle = `rgba(0, 0, 0, ${Math.min(1, (pointerDown ? 0.14 : 0.045) * dt * 60)})`;
+    actx2.fillRect(0, 0, atrail.width, atrail.height);
+    actx2.globalCompositeOperation = 'lighter';
+    actx2.lineCap = 'round';
+    actx2.lineJoin = 'round';
+
+    // Two depth layers per colour group: near strokes are wider and brighter
+    for (let g = 0; g < ATTR_GROUPS; g++) {
+      const lo = Math.floor((g / ATTR_GROUPS) * BARS), hi = Math.floor(((g + 1) / ATTR_GROUPS) * BARS);
+      let sum = 0;
+      for (let i = lo; i < hi; i++) sum += bars[i];
+      const e = live ? sum / (hi - lo) : 0.05;
+      for (let layer = 0; layer < 2; layer++) {
+        const near = layer === 1;
+        actx2.lineWidth = near ? 1.4 : 0.8;
+        actx2.strokeStyle = `hsla(${h - 50 + g * 20}, 85%, ${(near ? 64 : 52) + e * 20}%, ${(near ? 0.5 : 0.25) + e * 0.45 + attrKick * 0.15})`;
+        actx2.beginPath();
+        for (let i = g; i < attr.length; i += ATTR_GROUPS) {
+          const p = attr[i];
+          if (layer === 0) {
+            // Step every particle once, in the first layer pass
+            if (p.sx === undefined || p.jump) { project(p); p.jump = false; p.px = p.sx; p.py = p.sy; p.pts = null; }
+            else { p.px = p.sx; p.py = p.sy; }
+            const pts = p.pts || (p.pts = []);
+            pts.length = 0;
+            for (let n = 0; n < steps; n++) {
+              rk4(m, p.s, hs, attrK);
+              if (attrBad(p.s)) { attrReseed(p); p.jump = true; break; }
+              project(p);
+              pts.push(p.sx, p.sy);
+            }
+            p.hot = Math.max(0, p.hot - dt * 0.4);
+          }
+          if (p.jump || (p.depth < 0) !== near || !p.pts || !p.pts.length) continue;
+          actx2.moveTo(p.px, p.py);
+          for (let n = 0; n < p.pts.length; n += 2) actx2.lineTo(p.pts[n], p.pts[n + 1]);
+        }
+        actx2.stroke();
+      }
+    }
+
+    // Knots from beats and clicks glow white while they unravel
+    actx2.strokeStyle = `hsla(${h + 30}, 60%, 92%, 0.85)`;
+    actx2.lineWidth = 1.6;
+    actx2.beginPath();
+    for (const p of attr) {
+      if (p.hot < 0.05 || p.jump || !p.pts || !p.pts.length) continue;
+      actx2.moveTo(p.px, p.py);
+      for (let n = 0; n < p.pts.length; n += 2) actx2.lineTo(p.pts[n], p.pts[n + 1]);
+    }
+    actx2.stroke();
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(atrail, 0, 0, W, H);
+
+    // Bright heads on the near side twinkle with the treble
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = `hsla(${h + 20}, 70%, 85%, ${0.25 + mood.treble * 0.6})`;
+    ctx.beginPath();
+    for (let i = 0; i < attr.length; i += 3) {
+      const p = attr[i];
+      if (p.depth > 0 || p.jump) continue;
+      const r = 0.6 + (-p.depth) * 0.9;
+      ctx.rect(p.sx - r, p.sy - r, r * 2, r * 2);
+    }
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
   // ---------- Scene: Game of Life ----------
   // A life-like cellular automaton on a wrapping grid. Each time the scene
   // appears, one rule is picked at random (Bx/Sy: a dead cell is born with x
@@ -1696,19 +2007,21 @@
 
   // ---------- Scene selection ----------
   // Each page load and each new song picks one of the backgrounds at random
-  const SCENES = ['glass', 'flow', 'dust', 'brownian', 'life'];
+  const SCENES = ['glass', 'flow', 'dust', 'brownian', 'attractor', 'life'];
   let scene = 'glass';
   function setScene(name) {
     scene = name;
     if (name === 'flow') tctx.clearRect(0, 0, trail.width, trail.height);
     if (name === 'brownian') pickBrownianModel();
     if (name === 'life') pickLifeRule();
-    modelLabel.classList.toggle('show', name === 'brownian' || name === 'life');
+    if (name === 'attractor') pickAttractor();
+    modelLabel.classList.toggle('show', name === 'brownian' || name === 'life' || name === 'attractor');
   }
   // The refresh button (and M) swaps the equation or rule but keeps the scene
   function refreshModel() {
     if (scene === 'brownian') pickBrownianModel();
     else if (scene === 'life') pickLifeRule();
+    else if (scene === 'attractor') pickAttractor();
   }
   $('modelBtn').addEventListener('click', (e) => { refreshModel(); e.currentTarget.blur(); });
   function pickRandomScene() {
@@ -1818,6 +2131,7 @@
 
   let pointerDown = false;
   let lastDragRipple = 0;
+  let dragFrom = null;
   canvas.addEventListener('pointerdown', (e) => {
     pointerDown = true;
     canvas.setPointerCapture(e.pointerId);
@@ -1853,6 +2167,9 @@
           f.vy += (dy / d) * 120;
         }
       }
+    } else if (scene === 'attractor') {
+      knotAttractorAt(e.clientX, e.clientY);
+      dragFrom = [e.clientX, e.clientY];
     } else {
       burstBrownian(e.clientX, e.clientY);
     }
@@ -1861,6 +2178,12 @@
   canvas.addEventListener('pointermove', (e) => {
     if (!pointerDown) return;
     if (scene === 'life') { paintLife(e.clientX, e.clientY, false); return; }
+    if (scene === 'attractor' && dragFrom) {
+      // Dragging turns the attractor instead of leaving ripples
+      dragAttractor(e.clientX - dragFrom[0], e.clientY - dragFrom[1]);
+      dragFrom = [e.clientX, e.clientY];
+      return;
+    }
     const now = performance.now();
     if (now - lastDragRipple > 70) {
       lastDragRipple = now;
@@ -1868,7 +2191,7 @@
       spawnSparks(e.clientX, e.clientY, 4, hue + 30, 0.6);
     }
   });
-  const endPointer = () => { pointerDown = false; };
+  const endPointer = () => { pointerDown = false; dragFrom = null; };
   canvas.addEventListener('pointerup', endPointer);
   canvas.addEventListener('pointercancel', endPointer);
 
@@ -1948,6 +2271,8 @@
       updateAndDrawDust(t, dt);
     } else if (scene === 'brownian') {
       updateAndDrawBrownian(t, dt);
+    } else if (scene === 'attractor') {
+      updateAndDrawAttractor(t, dt);
     } else {
       updateAndDrawLife(t, dt);
     }

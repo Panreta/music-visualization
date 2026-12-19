@@ -25,7 +25,7 @@ There are five backgrounds (scenes):
 
 - **Stained-glass Voronoi:** about 300 seed points on a jittered grid drift slowly, and every frame the screen is split into the cells closest to each one. Each cell is filled like a pane of stained glass, with dark lead lines between them, and neighbouring panes share similar colours so hues sweep across the screen. Panes near the centre follow the bass and panes near the edges follow the treble. Strong beats send waves of light through the glass, and random lead lines glow with the music. A click pushes nearby seeds away so the panes warp, and its ripple lights the glass it passes.
 - **Bézier silk:** four ribbons cross the screen in different directions. Each is a bundle of 90 cubic Bézier strands whose ends are swapped, so they twist through each other like string art. Each ribbon follows one part of the spectrum, and light pulses travel along the strands.
-- **Scene:** each page load and each new song randomly picks one of five backgrounds; press **Scene** to switch.
+- **Scene:** each page load and each new song randomly picks one of six backgrounds; press **Scene** to switch.
 
 **Scene 2: vector field**
 
@@ -49,7 +49,22 @@ A particle system driven by stochastic differential equations. Each time the sce
 
 The music sets the temperature (the noise strength σ), beats kick it up, bass and mids shape some drifts, and a click releases a burst of particles that diffuse out from that point.
 
-**Scene 5: Game of Life**
+**Scene 5: strange attractors**
+
+Chaotic ordinary differential equations in three dimensions. Each time the scene appears it picks one of six systems at random and shows its name, equations and current parameter values in the top-left corner (the refresh button, or M, picks another). About 1,500 particles start spread along the attractor and are stepped with 4th-order Runge–Kutta; their fading trails draw its shape in perspective while it slowly turns, with the near side drawn brighter and wider.
+
+| System | Equations | Parameter the bass bends |
+| ------ | --------- | ------------------------ |
+| Lorenz | ẋ = σ(y − x), ẏ = x(ρ − z) − y, ż = xy − βz | ρ: 28 → 42 |
+| Rössler | ẋ = −y − z, ẏ = x + ay, ż = b + z(x − c) | c: 5.7 → 9.7 |
+| Aizawa | ẋ = (z − b)x − dy, ẏ = dx + (z − b)y, ż = c + az − z³/3 − (x² + y²)(1 + ez) + fzx³ | a: 0.95 → 1.0 |
+| Thomas (cyclically symmetric) | ẋ = sin y − bx, ẏ = sin z − by, ż = sin x − bz | b: 0.18 → 0.175 |
+| Halvorsen | ẋ = −ax − 4y − 4z − y², and cyclically | a: 1.4 → 1.25 |
+| Chen | ẋ = a(y − x), ẏ = (c − a)x − xz + cy, ż = xy − bz | c: 28 → 24 |
+
+The bass slowly bends one parameter of the system (the label shows its value live), so the shape morphs with the music; each range was checked to stay chaotic. Louder music makes time run faster and the mids spin the view. Strong beats drop a tight knot of particles somewhere on the attractor; it glows white and unravels along the attractor within seconds, showing sensitive dependence on initial conditions (the butterfly effect). Click to drop a knot on the part of the attractor nearest the click, and drag to turn the attractor by hand.
+
+**Scene 6: Game of Life**
 
 A life-like cellular automaton on a grid that wraps around the edges. It starts from a sparse handful of cells (about a third of a 7×7 patch) in the centre of an otherwise empty screen and evolves slowly from there. The seed is the best of a dozen random tries, tested off-screen, chosen so it neither dies out at once nor floods the screen; if the pattern ever covers more than 15% of the grid, it starts again. Each time the scene appears it picks one of eight rules at random and shows its name and rule in the top-left corner; the same refresh button (or M) picks another rule and starts again from a new seed without leaving the scene. A rule `Bx/Sy` means a dead cell is born with x live neighbours and a live cell survives with y.
 
@@ -76,7 +91,7 @@ Click a cell to light it (or click a lit one to turn it off), and drag to light 
 | ----- | ------------------ |
 | Space | Play / pause       |
 | S     | Switch background  |
-| M     | New random equation / rule (Brownian and Life scenes) |
+| M     | New random equation / system / rule (Brownian, attractor and Life scenes) |
 | B     | Show / hide bars   |
 | L     | Show / hide the library |
 | F     | Toggle full screen (or the full-screen button in the control bar) |
@@ -88,14 +103,14 @@ The control bar hides after 3 seconds of no mouse movement while music plays; mo
 `app.js` sends the audio through the Web Audio API `AnalyserNode` and reads the frequency data every frame. It splits the spectrum into 48 log-spaced bands and smooths everything heavily so the picture drifts instead of flickering.
 
 - **Screen colour:** the whole screen is one colour wash. Louder music makes it brighter and richer. Bassy sound pulls the colour one way and bright, airy sound pulls it the other, while the base colour slowly turns around the colour wheel, faster when the music is fuller. Strong beats lift the brightness gently.
-- **Scene:** each page load and each new song randomly picks one of five backgrounds; press **Scene** to switch.
+- **Scene:** each page load and each new song randomly picks one of six backgrounds; press **Scene** to switch.
 - **Bars:** show or hide the bar graph with the **Bars** button.
 
 | Key   | Action             |
 | ----- | ------------------ |
 | Space | Play / pause       |
 | S     | Switch background  |
-| M     | New random equation / rule (Brownian and Life scenes) |
+| M     | New random equation / system / rule (Brownian, attractor and Life scenes) |
 | B     | Show / hide bars   |
 | L     | Show / hide the library |
 | F     | Toggle full screen (or the full-screen button in the control bar) |
@@ -110,4 +125,4 @@ The control bar hides after 3 seconds of no mouse movement while music plays; mo
 - **Mood:** the base colour turns slowly around the colour wheel, a little faster when the music is fuller. The whole screen brightens with loudness and lifts gently on strong beats.
 - **Bars:** soft, translucent bars mirrored from the centre, with bass in the middle.
 - **Texture:** faint floating motes and fine film grain (a static CSS layer).
-- **Ripples:** click or drag to send out rings that push the motes aside, warp the glass, swirl the vector field, scatter the fireflies, release a burst of Brownian particles, or light Life cells. They grow larger when the music is louder.
+- **Ripples:** click or drag to send out rings that push the motes aside, warp the glass, swirl the vector field, scatter the fireflies, release a burst of Brownian particles, drop a knot on the attractor, or light Life cells. They grow larger when the music is louder.
