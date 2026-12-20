@@ -164,6 +164,18 @@ body.idle .model-label.show { opacity: 0.55; }
   cursor: pointer;
 }
 .pp-dice:hover { background: rgba(255, 255, 255, 0.08); }
+.pp-text {
+  width: 100%;
+  min-width: 260px;
+  padding: 6px 8px;
+  color: inherit;
+  font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  resize: vertical;
+}
+.model-label .pp-err { font-family: inherit; font-size: 11px; color: #ffb4a8; }
 
 /* Song library */
 .library {

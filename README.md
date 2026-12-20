@@ -25,7 +25,7 @@ There are five backgrounds (scenes):
 
 - **Stained-glass Voronoi:** about 300 seed points on a jittered grid drift slowly, and every frame the screen is split into the cells closest to each one. Each cell is filled like a pane of stained glass, with dark lead lines between them, and neighbouring panes share similar colours so hues sweep across the screen. Panes near the centre follow the bass and panes near the edges follow the treble. Strong beats send waves of light through the glass, and random lead lines glow with the music. A click pushes nearby seeds away so the panes warp, and its ripple lights the glass it passes.
 - **Bézier silk:** four ribbons cross the screen in different directions. Each is a bundle of 90 cubic Bézier strands whose ends are swapped, so they twist through each other like string art. Each ribbon follows one part of the spectrum, and light pulses travel along the strands.
-- **Scene:** each page load and each new song randomly picks one of six backgrounds; press **Scene** to switch.
+- **Scene:** each page load and each new song randomly picks one of seven backgrounds; press **Scene** to switch.
 
 **Scene 2: vector field**
 
@@ -53,7 +53,11 @@ The music sets the temperature (the noise strength σ), beats kick it up, bass a
 
 Chaotic 3-D systems (Lorenz, Rössler, Aizawa, Thomas, Halvorsen, Chen) with a small noise term, stepped with 4th-order Runge–Kutta plus an Euler–Maruyama noise step. About 1,500 particles draw the attractor in rotating perspective. Each system's main parameter runs from a calm value (a simple loop or spiral) to a chaotic one, crossing its bifurcations; loudness, measured against the song's own quiet and loud parts, moves it along that path. Mids bend a second parameter, treble sets the noise, beats knot, shock or jolt the cloud, and a drop (quiet to loud) collapses every particle into one point to rebuild the attractor. A click places a 3-D whirlpool force that bends nearby paths while held and fades over about 3 seconds; drag turns the view. Full details: [log/dynamical-systems.md](log/dynamical-systems.md).
 
-**Editing parameters (Brownian and attractor scenes):** press **Tune** next to the refresh button (or P). Each parameter has a slider and a number box that set its resting value, starting from a random value; a **Music** checkbox decides whether the music (and slow random drift) moves it, and **Randomize** picks new values.
+**Scene 7: L-system garden**
+
+Plants and fractal curves grown by L-systems: an axiom rewritten by rules for n rounds, then drawn by a turtle (F draws, + and − turn by δ, [ and ] branch). One of eight systems is picked at random (fractal plant, bushy tree, stochastic weed, swaying grass, Koch snowflake, dragon curve, Sierpiński arrowhead, Hilbert curve). The drawing grows trunk-first, sways, fades and grows again. Loudness sets the growth speed, bass is the wind, mids bend δ, treble makes the blossoms twinkle, and beats shake petals loose. Click to plant a seed; drag to blow a gust. The Tune panel has a box where you can type your own rules. Full details: [log/l-systems.md](log/l-systems.md).
+
+**Editing parameters (Brownian, attractor and L-system scenes):** press **Tune** next to the refresh button (or P). Each parameter has a slider and a number box that set its resting value, starting from a random value; a **Music** checkbox decides whether the music (and slow random drift) moves it, and **Randomize** picks new values.
 
 **Scene 6: Game of Life**
 
@@ -82,8 +86,8 @@ Click a cell to light it (or click a lit one to turn it off), and drag to light 
 | ----- | ------------------ |
 | Space | Play / pause       |
 | S     | Switch background  |
-| M     | New random equation / system / rule (Brownian, attractor and Life scenes) |
-| P     | Open or close the parameter editor (Brownian and attractor scenes) |
+| M     | New random equation / system / rule (Brownian, attractor, Life and L-system scenes) |
+| P     | Open or close the parameter editor (Brownian, attractor and L-system scenes) |
 | B     | Show / hide bars   |
 | L     | Show / hide the library |
 | F     | Toggle full screen (or the full-screen button in the control bar) |
@@ -95,15 +99,15 @@ The control bar hides after 3 seconds of no mouse movement while music plays; mo
 `app.js` sends the audio through the Web Audio API `AnalyserNode` and reads the frequency data every frame. It splits the spectrum into 48 log-spaced bands and smooths everything heavily so the picture drifts instead of flickering.
 
 - **Screen colour:** the whole screen is one colour wash. Louder music makes it brighter and richer. Bassy sound pulls the colour one way and bright, airy sound pulls it the other, while the base colour slowly turns around the colour wheel, faster when the music is fuller. Strong beats lift the brightness gently.
-- **Scene:** each page load and each new song randomly picks one of six backgrounds; press **Scene** to switch.
+- **Scene:** each page load and each new song randomly picks one of seven backgrounds; press **Scene** to switch.
 - **Bars:** show or hide the bar graph with the **Bars** button.
 
 | Key   | Action             |
 | ----- | ------------------ |
 | Space | Play / pause       |
 | S     | Switch background  |
-| M     | New random equation / system / rule (Brownian, attractor and Life scenes) |
-| P     | Open or close the parameter editor (Brownian and attractor scenes) |
+| M     | New random equation / system / rule (Brownian, attractor, Life and L-system scenes) |
+| P     | Open or close the parameter editor (Brownian, attractor and L-system scenes) |
 | B     | Show / hide bars   |
 | L     | Show / hide the library |
 | F     | Toggle full screen (or the full-screen button in the control bar) |
