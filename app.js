@@ -1443,82 +1443,89 @@
   }
 
   // ---------- Scene: strange attractors ----------
-  // Chaotic ordinary differential equations in 3-D. Each time the scene
-  // appears it picks one system at random. About 1,500 particles start on the
-  // attractor and are stepped with 4th-order Runge–Kutta; their fading trails
-  // draw its shape, slowly turning in perspective. The music bends one
-  // parameter of the system (shown live in the label), loudness makes time
-  // run faster, and beats drop a tight knot of particles somewhere on the
-  // attractor that unravels (sensitive dependence on initial conditions).
-  // Click to drop such a knot where you clicked; drag to turn the view.
+  // Chaotic ordinary differential equations in 3-D, with a small noise term
+  // added, so each one is really a stochastic differential equation
+  //   dX = f(X; a, b) dt + σ dW.
+  // Each time the scene appears it picks one system at random, with random
+  // starting parameters from ranges checked to be chaotic, a random camera
+  // path and a random colour scheme, so no two visits look the same.
+  // About 1,500 particles are stepped with 4th-order Runge–Kutta plus an
+  // Euler–Maruyama noise step; their fading trails draw the attractor.
+  // While it plays: the two parameters drift slowly at random, the bass
+  // bends the first and the mids bend the second (the label shows them live),
+  // the treble sets the noise σ, loudness makes time run faster, and beats
+  // do one of three things (a knot that unravels, a shock that knocks the
+  // whole cloud, or a jolt to a parameter). Click to drop a knot; drag to turn.
   const ATTR_N = 1500;
-  const ATTR_GROUPS = 6;
+  const ATTR_BINS = 6;
   const atrail = document.createElement('canvas');
   const actx2 = atrail.getContext('2d');
   const attr = [];
   let attrModel = null;
-  let attrRef = [];              // sample points along one long trajectory
-  let attrC = [0, 0, 0], attrR = 1;
-  let attrYaw = 0, attrPitch = 0.35, attrSpin = 0;
-  let attrKick = 0, attrLastKnot = 0, attrLabelAt = 0;
+  let attrC = [0, 0, 0], attrR = 1;           // followed centre and radius of the cloud
+  let attrC0 = [0, 0, 0], attrR0 = 1;         // from the reference trajectory, fixed per visit
+  let attrYaw = 0, attrPitch = 0.35, attrRoll = 0;
+  let attrCam = null;                          // random camera path for this visit
+  let attrLook = null;                         // random colour scheme for this visit
+  let attrBase = [], attrU = [], attrDrift = [], attrJolt = [], attrP = [];
+  const attrBandAvg = [0, 0];
+  let attrKick = 0, attrShock = 0, attrLastKnot = 0, attrLabelAt = 0, attrSigma = 0;
+  let attrSpeedAvg = 1;
 
-  // Each model: f(s, d, k) writes ds/dt into d, where k (0…1) is how far the
-  // music has bent its parameter; param(k) is the label text for it.
+  // Each model has two parameters, each with a range [lo, hi] in which it
+  // stays chaotic. f(s, d, P) writes ds/dt into d using the values in P.
   const ATTR_MODELS = [
     {
       name: 'Lorenz attractor',
-      eq: 'ẋ = σ(y − x),  ẏ = x(ρ − z) − y,  ż = xy − βz',
-      start: [1, 1, 20], speed: 0.45, h: 0.006,
-      rho: (k) => 28 + k * 14,
-      param(k) { return `σ = 10,  β = 8/3,  ρ = ${this.rho(k).toFixed(1)}`; },
-      f(s, d, k) {
-        const [x, y, z] = s, r = this.rho(k);
-        d[0] = 10 * (y - x); d[1] = x * (r - z) - y; d[2] = x * y - (8 / 3) * z;
+      eq: 'ẋ = σ₀(y − x),  ẏ = x(ρ − z) − y,  ż = xy − βz',
+      fixed: 'σ₀ = 10', start: [1, 1, 20], speed: 0.45, h: 0.006,
+      params: [{ sym: 'ρ', lo: 28, hi: 45, dp: 1 }, { sym: 'β', lo: 2, hi: 3.2, dp: 2 }],
+      f(s, d, P) {
+        const [x, y, z] = s;
+        d[0] = 10 * (y - x); d[1] = x * (P[0] - z) - y; d[2] = x * y - P[1] * z;
       },
     },
     {
       name: 'Rössler attractor',
       eq: 'ẋ = −y − z,  ẏ = x + ay,  ż = b + z(x − c)',
-      start: [1, 1, 0], speed: 2.6, h: 0.02,
-      c: (k) => 5.7 + k * 4,
-      param(k) { return `a = 0.2,  b = 0.2,  c = ${this.c(k).toFixed(2)}`; },
-      f(s, d, k) {
+      fixed: 'b = 0.2', start: [1, 1, 0], speed: 2.6, h: 0.02,
+      // Noise must not push z below 0: from there the system runs away
+      fix(s) { if (s[2] < 0) s[2] = 0; },
+      params: [{ sym: 'c', lo: 5.7, hi: 9.5, dp: 2 }, { sym: 'a', lo: 0.17, hi: 0.23, dp: 3 }],
+      f(s, d, P) {
         const [x, y, z] = s;
-        d[0] = -y - z; d[1] = x + 0.2 * y; d[2] = 0.2 + z * (x - this.c(k));
+        d[0] = -y - z; d[1] = x + P[1] * y; d[2] = 0.2 + z * (x - P[0]);
       },
     },
     {
       name: 'Aizawa attractor',
       eq: 'ẋ = (z − b)x − dy,  ẏ = dx + (z − b)y,  ż = c + az − z³/3 − (x² + y²)(1 + ez) + fzx³',
-      start: [0.1, 0, 0], speed: 1.3, h: 0.01,
-      a: (k) => 0.95 + k * 0.05,
-      param(k) { return `a = ${this.a(k).toFixed(3)},  b = 0.7,  c = 0.6,  d = 3.5,  e = 0.25,  f = 0.1`; },
-      f(s, d, k) {
-        const [x, y, z] = s, a = this.a(k);
-        d[0] = (z - 0.7) * x - 3.5 * y;
-        d[1] = 3.5 * x + (z - 0.7) * y;
+      fixed: 'b = 0.7,  c = 0.6,  e = 0.25,  f = 0.1', start: [0.1, 0, 0], speed: 1.3, h: 0.01,
+      params: [{ sym: 'a', lo: 0.93, hi: 1.0, dp: 3 }, { sym: 'd', lo: 3.3, hi: 3.7, dp: 2 }],
+      f(s, d, P) {
+        const [x, y, z] = s, a = P[0], w = P[1];
+        d[0] = (z - 0.7) * x - w * y;
+        d[1] = w * x + (z - 0.7) * y;
         d[2] = 0.6 + a * z - z * z * z / 3 - (x * x + y * y) * (1 + 0.25 * z) + 0.1 * z * x * x * x;
       },
     },
     {
       name: 'Thomas’ cyclically symmetric attractor',
-      eq: 'ẋ = sin y − bx,  ẏ = sin z − by,  ż = sin x − bz',
-      start: [0.1, 0, 0], speed: 5, h: 0.05,
-      b: (k) => 0.18 - k * 0.005,
-      param(k) { return `b = ${this.b(k).toFixed(4)}`; },
-      f(s, d, k) {
-        const [x, y, z] = s, b = this.b(k);
-        d[0] = Math.sin(y) - b * x; d[1] = Math.sin(z) - b * y; d[2] = Math.sin(x) - b * z;
+      eq: 'ẋ = sin(ky) − bx,  ẏ = sin(kz) − by,  ż = sin(kx) − bz',
+      fixed: '', start: [0.1, 0, 0], speed: 5, h: 0.05,
+      params: [{ sym: 'b', lo: 0.15, hi: 0.21, dp: 4 }, { sym: 'k', lo: 0.9, hi: 1.1, dp: 3 }],
+      f(s, d, P) {
+        const [x, y, z] = s, b = P[0], k = P[1];
+        d[0] = Math.sin(k * y) - b * x; d[1] = Math.sin(k * z) - b * y; d[2] = Math.sin(k * x) - b * z;
       },
     },
     {
       name: 'Halvorsen attractor',
       eq: 'ẋ = −ax − 4y − 4z − y²  (and cyclically for y, z)',
-      start: [-1.48, -1.51, 2.04], speed: 0.9, h: 0.006,
-      a: (k) => 1.4 - k * 0.15,
-      param(k) { return `a = ${this.a(k).toFixed(3)}`; },
-      f(s, d, k) {
-        const [x, y, z] = s, a = this.a(k);
+      fixed: '', start: [-1.48, -1.51, 2.04], speed: 0.9, h: 0.006,
+      params: [{ sym: 'a', lo: 1.27, hi: 1.5, dp: 3 }],
+      f(s, d, P) {
+        const [x, y, z] = s, a = P[0];
         d[0] = -a * x - 4 * y - 4 * z - y * y;
         d[1] = -a * y - 4 * z - 4 * x - z * z;
         d[2] = -a * z - 4 * x - 4 * y - x * x;
@@ -1527,37 +1534,37 @@
     {
       name: 'Chen attractor',
       eq: 'ẋ = a(y − x),  ẏ = (c − a)x − xz + cy,  ż = xy − bz',
-      start: [-0.1, 0.5, -0.6], speed: 0.3, h: 0.003,
-      c: (k) => 28 - k * 4,
-      param(k) { return `a = 35,  b = 3,  c = ${this.c(k).toFixed(2)}`; },
-      f(s, d, k) {
-        const [x, y, z] = s, c = this.c(k);
-        d[0] = 35 * (y - x); d[1] = (c - 35) * x - x * z + c * y; d[2] = x * y - 3 * z;
+      fixed: 'a = 35', start: [-0.1, 0.5, -0.6], speed: 0.3, h: 0.003,
+      params: [{ sym: 'c', lo: 23.5, hi: 27.5, dp: 2 }, { sym: 'b', lo: 2.5, hi: 3.5, dp: 2 }],
+      f(s, d, P) {
+        const [x, y, z] = s, c = P[0];
+        d[0] = 35 * (y - x); d[1] = (c - 35) * x - x * z + c * y; d[2] = x * y - P[1] * z;
       },
     },
   ];
 
   // One RK4 step of size h, in place
   const rk = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]], rtmp = [0, 0, 0];
-  function rk4(m, s, h, k) {
+  function rk4(m, s, h, P) {
     const [k1, k2, k3, k4] = rk;
-    m.f(s, k1, k);
+    m.f(s, k1, P);
     for (let i = 0; i < 3; i++) rtmp[i] = s[i] + k1[i] * h / 2;
-    m.f(rtmp, k2, k);
+    m.f(rtmp, k2, P);
     for (let i = 0; i < 3; i++) rtmp[i] = s[i] + k2[i] * h / 2;
-    m.f(rtmp, k3, k);
+    m.f(rtmp, k3, P);
     for (let i = 0; i < 3; i++) rtmp[i] = s[i] + k3[i] * h;
-    m.f(rtmp, k4, k);
+    m.f(rtmp, k4, P);
     for (let i = 0; i < 3; i++) s[i] += (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]) * h / 6;
   }
 
-  // Rotate (yaw about the vertical axis, then pitch) and project with a mild
-  // perspective. Writes screen x, y and depth into p.sx, p.sy, p.depth.
-  let cy0 = 1, sy0 = 0, cp0 = 1, sp0 = 0, attrScale = 1;
-  function attrView() {
+  // Rotate (yaw about the vertical axis, then pitch, then roll on screen) and
+  // project with a mild perspective. Writes p.sx, p.sy and p.depth.
+  let cy0 = 1, sy0 = 0, cp0 = 1, sp0 = 0, cr0 = 1, sr0 = 0, attrScale = 1;
+  function attrView(zoom = 1) {
     cy0 = Math.cos(attrYaw); sy0 = Math.sin(attrYaw);
     cp0 = Math.cos(attrPitch); sp0 = Math.sin(attrPitch);
-    attrScale = unit() * 0.4 / attrR;
+    cr0 = Math.cos(attrRoll); sr0 = Math.sin(attrRoll);
+    attrScale = unit() * 0.4 / attrR * zoom;
   }
   function project(p) {
     const x = p.s[0] - attrC[0], y = p.s[1] - attrC[1], z = p.s[2] - attrC[2];
@@ -1565,9 +1572,10 @@
     const Y = x * sy0 + y * cy0;
     const Zs = z * cp0 - Y * sp0;      // screen up
     const D = Y * cp0 + z * sp0;       // depth, positive = away
-    const persp = 1 / (1 + 0.25 * D / attrR);
-    p.sx = W / 2 + X * attrScale * persp;
-    p.sy = H / 2 - Zs * attrScale * persp;
+    const k = attrScale / (1 + 0.25 * D / attrR);
+    const u = X * k, v = Zs * k;
+    p.sx = W / 2 + u * cr0 - v * sr0;
+    p.sy = H / 2 - (u * sr0 + v * cr0);
     p.depth = D / attrR;
   }
 
@@ -1578,144 +1586,236 @@
   window.addEventListener('resize', resizeAttrTrail);
   resizeAttrTrail();
 
-  const attrBad = (s) => !(Math.abs(s[0] - attrC[0]) < attrR * 6 && Math.abs(s[1] - attrC[1]) < attrR * 6 && Math.abs(s[2] - attrC[2]) < attrR * 6);
+  // The bound is fixed per visit; if it followed the cloud, escaped particles
+  // would widen it and never be caught
+  const attrBad = (s) => !(Math.abs(s[0] - attrC0[0]) < attrR0 * 3 && Math.abs(s[1] - attrC0[1]) < attrR0 * 3 && Math.abs(s[2] - attrC0[2]) < attrR0 * 3);
+  // Put a particle back on the attractor by copying another one
   function attrReseed(p) {
-    const r = attrRef[(Math.random() * attrRef.length) | 0];
-    p.s[0] = r[0]; p.s[1] = r[1]; p.s[2] = r[2];
+    const q = attr[(Math.random() * attr.length) | 0];
+    const src = q === p || attrBad(q.s) ? attrModel.start : q.s;
+    for (let a = 0; a < 3; a++) p.s[a] = src[a] + gauss() * attrR * 0.01;
     p.hot = 0;
+    p.jump = true;
   }
 
-  // Pick a system at random (never the same twice in a row), trace one long
-  // trajectory to learn its size, and start the particles along it
+  function attrParams() {
+    const m = attrModel;
+    for (let i = 0; i < m.params.length; i++) {
+      const q = m.params[i];
+      attrP[i] = q.lo + (q.hi - q.lo) * attrU[i];
+    }
+  }
+
+  // Pick a system at random (never the same twice in a row) with random
+  // parameters, camera and colours, and start the particles on its attractor
   function pickAttractor() {
     let m;
     do m = ATTR_MODELS[(Math.random() * ATTR_MODELS.length) | 0];
     while (m === attrModel && ATTR_MODELS.length > 1);
     attrModel = m;
+    const n = m.params.length;
+    attrBase = Array.from({ length: n }, () => 0.1 + Math.random() * 0.6);
+    attrU = attrBase.slice();
+    attrDrift = Array.from({ length: n }, () => 0);
+    attrJolt = Array.from({ length: n }, () => 0);
+    attrP = new Array(n);
+    attrParams();
+
+    // Trace one long trajectory to learn where the attractor is and how big
     const s = m.start.slice();
-    for (let i = 0; i < 3000; i++) rk4(m, s, m.h, 0);
-    attrRef = [];
+    for (let i = 0; i < 3000; i++) rk4(m, s, m.h, attrP);
+    const ref = [];
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < 30000; i++) {
-      rk4(m, s, m.h, 0);
-      if (i % 10 === 0) attrRef.push(s.slice());
+      rk4(m, s, m.h, attrP);
+      if (i % 10 === 0) ref.push(s.slice());
       for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], s[a]); hi[a] = Math.max(hi[a], s[a]); }
     }
     attrC = [0, 1, 2].map((a) => (lo[a] + hi[a]) / 2);
-    attrR = 0;
-    for (const r of attrRef) attrR = Math.max(attrR, Math.hypot(r[0] - attrC[0], r[1] - attrC[1], r[2] - attrC[2]));
-    attrR = attrR * 0.9 || 1;
+    attrR = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 * 0.8 || 1;
+    attrC0 = attrC.slice();
+    attrR0 = attrR;
+
+    attrCam = {
+      spin: (Math.random() < 0.5 ? -1 : 1) * (0.03 + Math.random() * 0.06),
+      pitch: -0.2 + Math.random() * 0.8,
+      pitchAmp: 0.1 + Math.random() * 0.3, pitchW: 0.03 + Math.random() * 0.05,
+      rollAmp: Math.random() * 0.5, rollW: 0.02 + Math.random() * 0.04,
+      ph: Math.random() * 100,
+    };
     attrYaw = Math.random() * Math.PI * 2;
-    attrPitch = 0.25 + Math.random() * 0.3;
-    attrSpin = 0;
+    attrLook = {
+      mode: ['band', 'speed', 'height'][(Math.random() * 3) | 0],
+      hueOff: -70 + Math.random() * 140,
+      spread: 10 + Math.random() * 28,
+      sat: 65 + Math.random() * 25,
+    };
+
     attr.length = 0;
     for (let i = 0; i < ATTR_N; i++) {
-      const p = { g: i % ATTR_GROUPS, s: [0, 0, 0], hot: 0 };
-      attrReseed(p);
-      attr.push(p);
+      const r = ref[(Math.random() * ref.length) | 0];
+      attr.push({ g: i % ATTR_BINS, s: r.slice(), hot: 0, jump: true, pts: [] });
     }
+    attrKick = attrShock = 0;
+    attrSpeedAvg = 1;
+    attrBandAvg[0] = mood.bass; attrBandAvg[1] = mood.mid;
     actx2.clearRect(0, 0, atrail.width, atrail.height);
     attrLabelAt = 0;
-    modelText.innerHTML = `<strong>${m.name}</strong><span>${m.eq}</span><span id="attrParam">${m.param(0)}</span>`;
+    modelText.innerHTML = `<strong>${m.name}</strong><span>${m.eq}  + σ dW</span><span id="attrParam"></span>`;
   }
 
-  // A tight knot of particles placed around one point. Chaos pulls them apart
+  // A tight knot of particles around one point. Chaos pulls them apart
   // along the attractor within seconds.
   function attrKnot(center, n) {
+    const c = center.slice();
     for (let i = 0; i < n; i++) {
       const p = attr[(Math.random() * attr.length) | 0];
-      for (let a = 0; a < 3; a++) p.s[a] = center[a] + gauss() * attrR * 0.004;
+      for (let a = 0; a < 3; a++) p.s[a] = c[a] + gauss() * attrR * 0.004;
       p.hot = 1;
       p.jump = true;
     }
   }
+  // Each beat does one of three things, so beats never look the same twice
   function beatAttractor(t) {
     attrKick = 1;
-    if (t - attrLastKnot > 0.6 && attrRef.length) {
+    const r = Math.random();
+    if (r < 0.45 && t - attrLastKnot > 0.5) {
       attrLastKnot = t;
-      attrKnot(attrRef[(Math.random() * attrRef.length) | 0], 50 + Math.round(mood.level * 60));
+      attrKnot(attr[(Math.random() * attr.length) | 0].s, 50 + Math.round(mood.level * 70));
+    } else if (r < 0.75) {
+      // Shock: knock every particle the same way; the flow folds the cloud back
+      const dir = [gauss(), gauss(), gauss()];
+      const len = Math.hypot(...dir) || 1;
+      const amp = attrR * (0.03 + mood.level * 0.06);
+      for (const p of attr) for (let a = 0; a < 3; a++) p.s[a] += dir[a] / len * amp * (0.7 + Math.random() * 0.6);
+      attrShock = 1;
+    } else {
+      // Jolt: kick one parameter for a moment
+      const i = (Math.random() * attrJolt.length) | 0;
+      attrJolt[i] = (Math.random() < 0.5 ? -1 : 1) * (0.25 + Math.random() * 0.25);
     }
   }
-  // Click: find the point of the attractor drawn nearest to the click
+  // Click: drop a knot on the particle drawn nearest the click
   function knotAttractorAt(x, y) {
-    if (!attrRef.length) return;
-    attrView();
     let best = null, bd = Infinity;
-    const q = { s: null };
-    for (let i = 0; i < attrRef.length; i += 3) {
-      q.s = attrRef[i];
-      project(q);
-      const d = (q.sx - x) ** 2 + (q.sy - y) ** 2;
-      if (d < bd) { bd = d; best = attrRef[i]; }
+    for (let i = 0; i < attr.length; i += 2) {
+      const p = attr[i];
+      if (p.sx === undefined) continue;
+      const d = (p.sx - x) ** 2 + (p.sy - y) ** 2;
+      if (d < bd) { bd = d; best = p; }
     }
-    if (best) attrKnot(best, 160);
+    if (best) attrKnot(best.s, 160);
   }
   function dragAttractor(dx, dy) {
     attrYaw += dx * 0.006;
-    attrPitch = Math.max(-1.3, Math.min(1.3, attrPitch + dy * 0.006));
+    if (attrCam) attrCam.pitch = Math.max(-1.2, Math.min(1.2, attrCam.pitch + dy * 0.006));
   }
 
-  let attrK = 0;
   function updateAndDrawAttractor(t, dt) {
     if (!attrModel) return;
     const m = attrModel;
     const live = isLive();
-    const h = hue + tone * 140;
+    const h = hue + tone * 140 + attrLook.hueOff;
     attrKick = Math.max(0, attrKick - dt * 2);
+    attrShock = Math.max(0, attrShock - dt * 3);
 
-    // Bass bends the parameter (slowly, so the shape morphs rather than jumps)
-    attrK = follow(attrK, live ? Math.min(1, mood.bass * 1.4) : 0, 0.8, 0.4, dt);
-    // Mids spin the view; drag turns it by hand
-    attrSpin = follow(attrSpin, 0.05 + mood.mid * 0.35, 1, 1, dt);
-    if (!pointerDown) attrYaw += attrSpin * dt;
+    // Parameters: a random base, a slow random drift (an Ornstein–Uhlenbeck
+    // walk), the music and beat jolts. The music is measured against the
+    // song's own running average, so the parameter swings when the bass (or
+    // the mids) rise and fall instead of sitting at one end in a bassy song.
+    const bands = [mood.bass, mood.mid];
+    for (let i = 0; i < attrU.length; i++) {
+      attrBandAvg[i] = follow(attrBandAvg[i], live ? bands[i] : 0, 0.25, 0.2, dt);
+      const music = live ? 0.2 * attrBandAvg[i] + 2.2 * (bands[i] - attrBandAvg[i]) : 0;
+      attrDrift[i] += -0.1 * attrDrift[i] * dt + 0.08 * Math.sqrt(dt) * gauss();
+      attrDrift[i] = Math.max(-0.4, Math.min(0.4, attrDrift[i]));
+      attrJolt[i] *= Math.exp(-1.5 * dt);
+      const target = Math.min(1, Math.max(0, attrBase[i] + attrDrift[i] + music + attrJolt[i]));
+      attrU[i] = follow(attrU[i], target, 1.5, 0.6, dt);
+    }
+    attrParams();
+    // Treble and beats set the noise strength
+    attrSigma = follow(attrSigma, 0.01 + (live ? mood.treble * 0.05 : 0) + attrKick * 0.035, 4, 1, dt);
+
+    // Camera: random spin, wandering tilt and roll; bass and beats breathe the zoom
+    const c = attrCam;
+    if (!pointerDown) attrYaw += (c.spin + Math.sign(c.spin) * mood.mid * 0.3) * dt;
+    attrPitch = c.pitch + c.pitchAmp * Math.sin(t * c.pitchW + c.ph);
+    attrRoll = c.rollAmp * Math.sin(t * c.rollW + c.ph * 1.3);
+    attrView(1 + mood.bass * 0.08 + attrKick * 0.04);
 
     if (t - attrLabelAt > 0.15) {
       attrLabelAt = t;
       const el = document.getElementById('attrParam');
-      if (el) el.textContent = m.param(attrK);
+      if (el) {
+        const ps = m.params.map((q, i) => `${q.sym} = ${attrP[i].toFixed(q.dp)}`);
+        el.textContent = [...ps, m.fixed, `σ = ${attrSigma.toFixed(3)}`].filter(Boolean).join(',  ');
+      }
     }
 
     // Simulated time per second: louder music and beats make it run faster
-    const adv = m.speed * dt * (0.7 + mood.level * 1.6 + attrKick * 0.8);
+    const adv = m.speed * dt * (0.6 + mood.level * 1.8 + attrKick * 0.8);
     const steps = Math.max(1, Math.min(12, Math.ceil(adv / m.h)));
     const hs = adv / steps;
+    const noise = attrR * attrSigma * Math.sqrt(dt / steps);
 
-    attrView();
+    // Step every particle, keeping the screen points of its path this frame
+    let speedSum = 0;
+    const blo = [Infinity, Infinity, Infinity], bhi = [-Infinity, -Infinity, -Infinity];
+    for (const p of attr) {
+      if (p.jump || p.sx === undefined) { project(p); p.jump = false; p.fresh = true; } else p.fresh = false;
+      p.px = p.sx; p.py = p.sy;
+      p.pts.length = 0;
+      for (let n = 0; n < steps; n++) {
+        rk4(m, p.s, hs, attrP);
+        if (dt > 0) for (let a = 0; a < 3; a++) p.s[a] += noise * gauss();
+        m.fix?.(p.s);
+        if (attrBad(p.s) || !isFinite(p.s[0])) { attrReseed(p); break; }
+        project(p);
+        p.pts.push(p.sx, p.sy);
+      }
+      p.hot = Math.max(0, p.hot - dt * 0.4);
+      p.speed = Math.hypot(p.sx - p.px, p.sy - p.py);
+      speedSum += p.speed;
+      if (!p.jump) for (let a = 0; a < 3; a++) { if (p.s[a] < blo[a]) blo[a] = p.s[a]; if (p.s[a] > bhi[a]) bhi[a] = p.s[a]; }
+    }
+    attrSpeedAvg = follow(attrSpeedAvg, speedSum / attr.length || 1, 2, 2, dt);
+    // As the parameters drift the attractor moves and changes size; follow
+    // the bounding box of the whole cloud (zooming out faster than in)
+    if (isFinite(blo[0])) {
+      for (let a = 0; a < 3; a++) attrC[a] = follow(attrC[a], (blo[a] + bhi[a]) / 2, 0.4, 0.4, dt);
+      const half = Math.hypot(bhi[0] - blo[0], bhi[1] - blo[1], bhi[2] - blo[2]) / 2;
+      attrR = follow(attrR, Math.min(attrR0 * 1.8, Math.max(attrR0 * 0.5, half * 0.8)), 1.2, 0.25, dt);
+    }
+
+    // Sort into colour bins: by spectrum group, by speed, or by height
+    const lk = attrLook;
+    for (const p of attr) {
+      if (lk.mode === 'band') p.bin = p.g;
+      else if (lk.mode === 'speed') p.bin = Math.min(ATTR_BINS - 1, Math.floor(p.speed / (attrSpeedAvg * 2.2) * ATTR_BINS));
+      else p.bin = Math.max(0, Math.min(ATTR_BINS - 1, Math.floor((H - p.sy) / H * ATTR_BINS)));
+    }
+
     actx2.globalCompositeOperation = 'destination-out';
-    actx2.fillStyle = `rgba(0, 0, 0, ${Math.min(1, (pointerDown ? 0.14 : 0.045) * dt * 60)})`;
+    actx2.fillStyle = `rgba(0, 0, 0, ${Math.min(1, (pointerDown ? 0.14 : 0.045 + attrShock * 0.05) * dt * 60)})`;
     actx2.fillRect(0, 0, atrail.width, atrail.height);
     actx2.globalCompositeOperation = 'lighter';
     actx2.lineCap = 'round';
     actx2.lineJoin = 'round';
 
-    // Two depth layers per colour group: near strokes are wider and brighter
-    for (let g = 0; g < ATTR_GROUPS; g++) {
-      const lo = Math.floor((g / ATTR_GROUPS) * BARS), hi = Math.floor(((g + 1) / ATTR_GROUPS) * BARS);
+    // Each bin listens to one part of the spectrum; near strokes are brighter
+    for (let g = 0; g < ATTR_BINS; g++) {
+      const lo = Math.floor((g / ATTR_BINS) * BARS), hi = Math.floor(((g + 1) / ATTR_BINS) * BARS);
       let sum = 0;
       for (let i = lo; i < hi; i++) sum += bars[i];
       const e = live ? sum / (hi - lo) : 0.05;
       for (let layer = 0; layer < 2; layer++) {
         const near = layer === 1;
-        actx2.lineWidth = near ? 1.4 : 0.8;
-        actx2.strokeStyle = `hsla(${h - 50 + g * 20}, 85%, ${(near ? 64 : 52) + e * 20}%, ${(near ? 0.5 : 0.25) + e * 0.45 + attrKick * 0.15})`;
+        actx2.lineWidth = (near ? 1.3 : 0.8) * (1 + e * 0.3);
+        actx2.strokeStyle = `hsla(${h - lk.spread * 2.5 + g * lk.spread}, ${lk.sat}%, ${(near ? 60 : 50) + e * 15}%, ${(near ? 0.38 : 0.18) + e * 0.25 + attrKick * 0.1})`;
         actx2.beginPath();
-        for (let i = g; i < attr.length; i += ATTR_GROUPS) {
-          const p = attr[i];
-          if (layer === 0) {
-            // Step every particle once, in the first layer pass
-            if (p.sx === undefined || p.jump) { project(p); p.jump = false; p.px = p.sx; p.py = p.sy; p.pts = null; }
-            else { p.px = p.sx; p.py = p.sy; }
-            const pts = p.pts || (p.pts = []);
-            pts.length = 0;
-            for (let n = 0; n < steps; n++) {
-              rk4(m, p.s, hs, attrK);
-              if (attrBad(p.s)) { attrReseed(p); p.jump = true; break; }
-              project(p);
-              pts.push(p.sx, p.sy);
-            }
-            p.hot = Math.max(0, p.hot - dt * 0.4);
-          }
-          if (p.jump || (p.depth < 0) !== near || !p.pts || !p.pts.length) continue;
+        for (const p of attr) {
+          if (p.bin !== g || p.fresh || p.jump || (p.depth < 0) !== near || !p.pts.length) continue;
           actx2.moveTo(p.px, p.py);
           for (let n = 0; n < p.pts.length; n += 2) actx2.lineTo(p.pts[n], p.pts[n + 1]);
         }
@@ -1724,11 +1824,11 @@
     }
 
     // Knots from beats and clicks glow white while they unravel
-    actx2.strokeStyle = `hsla(${h + 30}, 60%, 92%, 0.85)`;
+    actx2.strokeStyle = `hsla(${h + 30}, 60%, 90%, 0.6)`;
     actx2.lineWidth = 1.6;
     actx2.beginPath();
     for (const p of attr) {
-      if (p.hot < 0.05 || p.jump || !p.pts || !p.pts.length) continue;
+      if (p.hot < 0.05 || p.fresh || p.jump || !p.pts.length) continue;
       actx2.moveTo(p.px, p.py);
       for (let n = 0; n < p.pts.length; n += 2) actx2.lineTo(p.pts[n], p.pts[n + 1]);
     }
@@ -1739,12 +1839,12 @@
 
     // Bright heads on the near side twinkle with the treble
     ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = `hsla(${h + 20}, 70%, 85%, ${0.25 + mood.treble * 0.6})`;
+    ctx.fillStyle = `hsla(${h + 20}, 70%, 85%, ${0.25 + mood.treble * 0.6 + attrShock * 0.3})`;
     ctx.beginPath();
     for (let i = 0; i < attr.length; i += 3) {
       const p = attr[i];
       if (p.depth > 0 || p.jump) continue;
-      const r = 0.6 + (-p.depth) * 0.9;
+      const r = 0.6 + (-p.depth) * 0.9 + attrShock;
       ctx.rect(p.sx - r, p.sy - r, r * 2, r * 2);
     }
     ctx.fill();

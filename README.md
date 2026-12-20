@@ -51,18 +51,23 @@ The music sets the temperature (the noise strength σ), beats kick it up, bass a
 
 **Scene 5: strange attractors**
 
-Chaotic ordinary differential equations in three dimensions. Each time the scene appears it picks one of six systems at random and shows its name, equations and current parameter values in the top-left corner (the refresh button, or M, picks another). About 1,500 particles start spread along the attractor and are stepped with 4th-order Runge–Kutta; their fading trails draw its shape in perspective while it slowly turns, with the near side drawn brighter and wider.
+Chaotic 3-D systems with a small noise term added, so each is really a stochastic differential equation `dX = f(X; a, b) dt + σ dW`. Each time the scene appears it picks one of six systems at random, and also picks random starting parameters (from ranges checked to stay chaotic), a random camera path (spin direction, tilt and roll) and a random colour scheme (colours by spectrum group, by speed, or by height), so no two visits look the same. The name, equations and live parameter values are shown in the top-left corner; the refresh button (or M) picks another. About 1,500 particles are stepped with 4th-order Runge–Kutta plus an Euler–Maruyama noise step, and their fading trails draw the attractor in perspective.
 
-| System | Equations | Parameter the bass bends |
-| ------ | --------- | ------------------------ |
-| Lorenz | ẋ = σ(y − x), ẏ = x(ρ − z) − y, ż = xy − βz | ρ: 28 → 42 |
-| Rössler | ẋ = −y − z, ẏ = x + ay, ż = b + z(x − c) | c: 5.7 → 9.7 |
-| Aizawa | ẋ = (z − b)x − dy, ẏ = dx + (z − b)y, ż = c + az − z³/3 − (x² + y²)(1 + ez) + fzx³ | a: 0.95 → 1.0 |
-| Thomas (cyclically symmetric) | ẋ = sin y − bx, ẏ = sin z − by, ż = sin x − bz | b: 0.18 → 0.175 |
-| Halvorsen | ẋ = −ax − 4y − 4z − y², and cyclically | a: 1.4 → 1.25 |
-| Chen | ẋ = a(y − x), ẏ = (c − a)x − xz + cy, ż = xy − bz | c: 28 → 24 |
+| System | Equations | Bass bends | Mids bend |
+| ------ | --------- | ---------- | --------- |
+| Lorenz | ẋ = σ₀(y − x), ẏ = x(ρ − z) − y, ż = xy − βz | ρ: 28–45 | β: 2–3.2 |
+| Rössler | ẋ = −y − z, ẏ = x + ay, ż = b + z(x − c) | c: 5.7–9.5 | a: 0.17–0.23 |
+| Aizawa | ẋ = (z − b)x − dy, ẏ = dx + (z − b)y, ż = c + az − z³/3 − (x² + y²)(1 + ez) + fzx³ | a: 0.93–1.0 | d: 3.3–3.7 |
+| Thomas | ẋ = sin(ky) − bx, and cyclically | b: 0.15–0.21 | k: 0.9–1.1 |
+| Halvorsen | ẋ = −ax − 4y − 4z − y², and cyclically | a: 1.27–1.5 | — |
+| Chen | ẋ = a(y − x), ẏ = (c − a)x − xz + cy, ż = xy − bz | c: 23.5–27.5 | b: 2.5–3.5 |
 
-The bass slowly bends one parameter of the system (the label shows its value live), so the shape morphs with the music; each range was checked to stay chaotic. Louder music makes time run faster and the mids spin the view. Strong beats drop a tight knot of particles somewhere on the attractor; it glows white and unravels along the attractor within seconds, showing sensitive dependence on initial conditions (the butterfly effect). Click to drop a knot on the part of the attractor nearest the click, and drag to turn the attractor by hand.
+- **Parameters** = random base + slow random drift (an Ornstein–Uhlenbeck walk, so the shape keeps changing even in quiet passages) + music + beat jolts. The music is measured against the song's own running average, so a parameter swings when the bass (or mids) rise and fall instead of sitting at one end of its range.
+- **Treble** sets the noise σ (the picture gets fuzzier with bright, busy sound); beats spike it.
+- **Loudness** makes time run faster; mids spin the camera faster; bass and beats breathe the zoom.
+- **Beats** do one of three things at random: drop a knot of particles that glows white and unravels (sensitive dependence on initial conditions), knock the whole cloud one way so the flow folds it back (a shock), or jolt one parameter for a moment.
+- **Click** drops a knot on the particle nearest the click; **drag** turns the attractor.
+- The view follows the cloud as the parameters change its size and position. Particles that escape a fixed bound are put back on the attractor.
 
 **Scene 6: Game of Life**
 
