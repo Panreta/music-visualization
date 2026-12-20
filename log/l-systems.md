@@ -39,12 +39,32 @@ Each time the scene appears, one of eight systems is picked at random. The refre
 | **Sierpiński arrowhead** | axiom: XF<br>X → YF+XF+Y<br>Y → XF−YF−X | 60° | 7 | One line that traces Sierpiński's triangle |
 | **Hilbert curve** | axiom: A<br>A → +BF−AFA−FB+<br>B → −AF+BFB+FA− | 90° | 5 | A maze-like line that fills a square |
 
-The first four are **plants**: they stand on the ground and grow upward. The last four are **curves**: they sit in the centre of the screen at a random rotation.
+The first four are **plants**. They grow outward from a glowing **root disc** in the centre of the screen: 3 or 4 copies, evenly spaced around it, like a flower or a ball spreading out. The whole ring turns slowly. The last four are **curves**: they sit in the centre of the screen at a random rotation.
 
 ## How it grows
 
 - The drawing grows by **distance from the root**: the trunk first, then all the branches together, the way a real plant grows. A curve is drawn from one end to the other, like a pen.
-- When it is fully grown it sways for 18 to 28 seconds, then fades out and grows again. Stochastic plants come back different each time, and every plant gets a slightly different angle.
+- When it is fully grown it sways for 18 to 28 seconds, then fades out and the whole ring grows again together. Stochastic plants come back different each time.
+
+## When branches touch
+
+Plants compete for space. While a plant grows, every growing twig checks whether it has reached another branch:
+
+- **A branch of another plant** (a neighbour in the ring, or a seed you planted) counts as a touch.
+- **A branch of the same plant** counts only if it is a real crossing: the two branches must meet at an angle, and they must not be close relatives (a branch and its own parent, or two branches from the same fork, always meet where they join). The classic rules also draw some branches exactly on top of others; those overlaps are not touches.
+
+When a twig touches, **it stops growing there for good** and a **glowing knot** marks the spot. Thick limbs, which would carry a lot more growth, push past instead. This gives the plants natural gaps and borders, the way real plants avoid each other's shade.
+
+The knots pulse with the bass and flash on beats. The rule only applies to plants: a curve such as the dragon curve touches itself by design.
+
+How much of each plant ends up drawn (measured with 4 plants in the ring):
+
+| Plant | Branches drawn | Why |
+| ----- | -------------- | --- |
+| Stochastic weed | about 98% | Few crossings |
+| Swaying grass | about 85% | Side shoots cross now and then |
+| Fractal plant | about 75% | Leafy clusters cross each other |
+| Bushy tree | about 43% | Very dense: its branches cross everywhere, so it is trimmed the most |
 - Very large drawings are capped at 14,000 steps. If more rounds would pass that, the panel says how many rounds were actually drawn.
 
 ## Editing the parameters
@@ -55,6 +75,7 @@ Press the **Tune** button next to the refresh button (or the P key) to open the 
 | --------- | ------------ | ------------------ |
 | δ | The turning angle, in degrees | Yes: the mid frequencies open and close it |
 | n | Rewriting rounds: more rounds, more detail | No |
+| k | How many plants grow round the centre (1–6; plants only) | No |
 | J | Randomness of each turn: 0 is perfectly regular | No |
 | w | Wind strength | Yes: the bass blows the wind |
 | s | Size | No |
@@ -74,7 +95,8 @@ Press the **Tune** button next to the refresh button (or the P key) to open the 
 ## How it responds to music
 
 - **Loudness** sets the growth speed. Quiet music grows the plant slowly; loud music makes it shoot up.
-- **Bass** is the wind. Branches bend and sway, twigs more than the trunk. On a curve, the bass sends slow waves along the line.
+- **Bass** is the wind. Around the centre every branch bends the same way round, so the plants swirl like a pinwheel, twigs more than trunks. On a curve, the bass sends slow waves along the line.
+- **Loudness** also turns the whole ring faster.
 - **Mid frequencies** bend the turning angle δ by up to a quarter either way, so a plant opens and closes. Fractal curves warp and twist out of shape, then fold back.
 - **Treble** makes the blossoms at the branch tips twinkle and swell.
 - **The spectrum** sets the colours. On a plant each branch depth follows one part of the spectrum: the trunk follows the bass and the finest twigs the treble. On a curve each stretch of the line follows one part.
@@ -82,5 +104,5 @@ Press the **Tune** button next to the refresh button (or the P key) to open the 
 
 ## What clicking the screen means
 
-- **Click:** plants a seed where you click. A smaller copy grows there (one round fewer), so you can build a garden. At most four seeds grow at once; a fifth replaces the oldest.
-- **Drag:** blows a gust of wind in the direction you drag. Dragging makes no ripples in this scene.
+- **Click:** plants a seed where you click. A smaller copy (one round fewer) grows from there, pointing away from the centre. Its branches compete with the ring's branches for space. At most four seeds grow at once; a fifth replaces the oldest.
+- **Drag:** blows a gust of wind: dragging right swirls one way, dragging left the other. Dragging makes no ripples in this scene.

@@ -2508,33 +2508,52 @@
     let nSeg = 0;
     for (const o of ops) if (o === 1) nSeg++;
     const d0 = new Float32Array(nSeg), dep = new Uint8Array(nSeg), tip = new Uint8Array(nSeg);
-    let dist = 0, depth = 0, k = 0, maxDist = 0, tips = 0;
+    const par = new Int32Array(nSeg);   // the step this one grows from (−1 = the root)
+    let dist = 0, depth = 0, k = 0, maxDist = 0, tips = 0, last = -1;
     const st = [];
     for (let i = 0; i < ops.length; i++) {
       const o = ops[i];
       if (o === 1) {
         d0[k] = dist;
         dep[k] = Math.min(255, depth);
+        par[k] = last;
+        last = k;
         let j = i + 1;
         while (j < ops.length && (ops[j] === 3 || ops[j] === 4 || ops[j] === 7)) j++;
         if (j >= ops.length || ops[j] === 6) { tip[k] = 1; tips++; }
         k++;
       }
       if (o === 1 || o === 2) { dist += 1; if (dist > maxDist) maxDist = dist; }
-      else if (o === 5) { st.push(dist, depth); depth++; }
-      else if (o === 6 && st.length) { depth = st.pop(); dist = st.pop(); }
+      else if (o === 5) { st.push(dist, depth, last); depth++; }
+      else if (o === 6 && st.length) { last = st.pop(); depth = st.pop(); dist = st.pop(); }
     }
+    // How many steps follow each step before its branch closes: what a touch
+    // there would cut off. Only twigs (small numbers) can be stopped.
+    const rem = new Int32Array(nSeg);
+    const open = [[]];
+    let kk = 0;
+    for (let i = 0; i < ops.length; i++) {
+      const o = ops[i];
+      if (o === 1) { open[open.length - 1].push(kk); kk++; }
+      else if (o === 5) open.push([]);
+      else if (o === 6 && open.length > 1) { for (const s of open.pop()) rem[s] = kk - s - 1; }
+    }
+    for (const list of open) for (const s of list) rem[s] = nSeg - s - 1;
     // A curve without branches has no tips: put blossoms at random points
     if (tips < nSeg * 0.005) for (let s = 0; s < nSeg; s++) tip[s] = Math.random() < 0.02 ? 1 : 0;
-    return { ops: Uint8Array.from(ops), jit: Float32Array.from(jit), nSeg, d0, dep, tip, maxDist: maxDist || 1 };
+    return { ops: Uint8Array.from(ops), jit: Float32Array.from(jit), nSeg, d0, dep, tip, par, rem, maxDist: maxDist || 1 };
   }
 
   // Walk the turtle. v: start x, y, heading h, step length len, turn angle ang
-  // (radians), turn randomness J, wind bend (plants), wave (curves), growth G.
-  // emit(bin, x0, y0, x1, y1) gets every visible step, tip(x, y, k) every tip.
-  // Steps beyond the growth front are skipped until their branch closes.
-  function walkLSystem(c, v, emit, tip) {
+  // (radians), turn randomness J, wind bend (plants), wave (curves), growth G,
+  // and block (steps where the branch hit another plant and stopped).
+  // emit(bin, x0, y0, x1, y1, k) gets every visible step, tip(x, y, k) every
+  // grown tip, knot(x, y) every place a branch stopped against another plant.
+  // Steps beyond the growth front, or past a block, are skipped until their
+  // branch closes.
+  function walkLSystem(c, v, emit, tip, knot) {
     const ops = c.ops, jit = c.jit, d0 = c.d0, dep = c.dep, tips = c.tip, nSeg = c.nSeg;
+    const block = v.block;
     let x = v.x, y = v.y, h = v.h, depth = 0, k = 0, hidden = -1;
     const st = [];
     const bendK = (v.bend || 0) / c.maxDist;
@@ -2563,7 +2582,14 @@
         const nx = x + Math.cos(h) * v.len, ny = y + Math.sin(h) * v.len;
         const f = Math.min(1, v.G - d0[k]);
         const bin = v.plant ? Math.min(LSYS_BINS - 1, dep[k]) : Math.min(LSYS_BINS - 1, ((k / nSeg) * LSYS_BINS) | 0);
-        emit(bin, x, y, x + (nx - x) * f, y + (ny - y) * f);
+        emit(bin, x, y, x + (nx - x) * f, y + (ny - y) * f, k);
+        if (block && block[k] && f >= 1) {
+          // This branch touched another branch here: it stops growing
+          if (knot) knot(nx, ny);
+          hidden = depth;
+          k++;
+          continue;
+        }
         if (tips[k] && f >= 1 && tip) tip(nx, ny, k);
         x = nx; y = ny;
         k++;
@@ -2573,13 +2599,65 @@
 
   let lsysPreset = null, lsysSys = null, lsysName = '', lsysText = '', lsysKind = 'plant';
   let lsysAngle = 25, lsysN = 5, lsysJ = 0.1, lsysWind = 0.8, lsysSize = 1;
+  let lsysK = 3;                     // plants around the centre
+  let lsysBase = 0, lsysSpin = 0;    // angle of the first plant, and the slow turn of the whole ring
+  let lsysHold = 20, lsysNextId = 1;
   let lsysMusicAng = true, lsysMusicWind = true;
   let lsysAngLive = 25, lsysWindLive = 0, lsysGust = 0, lsysSpurt = 0, lsysMidAvg = 0, lsysInfoAt = 0;
-  const plants = [], petals = [], lsysTips = [];
+  const plants = [], petals = [], lsysTips = [], lsysKnots = [];
   const lsysBuf = Array.from({ length: LSYS_BINS }, () => []);
+  const lsysRadial = () => lsysKind === 'plant';   // every plant grows out from the centre
+  const lsysR0 = () => 0.06 * Math.min(W, H) * lsysSize;   // radius of the root disc
 
-  // Size and place a plant so it fits: the main one fills most of the screen
-  // (plants stand on the ground, curves are centred), seeds are smaller
+  // Touch detection: every frame the drawn points of all plants go into a
+  // spatial hash, and each growing tip checks for a point of another plant
+  // within reach. Typed arrays with linked lists keep this fast.
+  const LG_SIZE = 1 << 15;
+  const lgHead = new Int32Array(LG_SIZE);
+  let lgCap = 1 << 15, lgN = 0;
+  let lgX = new Float32Array(lgCap), lgY = new Float32Array(lgCap), lgOwn = new Int32Array(lgCap), lgSeg = new Int32Array(lgCap), lgAng = new Float32Array(lgCap), lgNext = new Int32Array(lgCap);
+  let lgCell = 4;
+  const lgHash = (ix, iy) => (Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663)) & (LG_SIZE - 1);
+  function lgAdd(x, y, own, seg, ang) {
+    if (lgN >= lgCap) {
+      lgCap *= 2;
+      const grow = (a, T) => { const b = new T(lgCap); b.set(a); return b; };
+      lgX = grow(lgX, Float32Array); lgY = grow(lgY, Float32Array); lgOwn = grow(lgOwn, Int32Array); lgSeg = grow(lgSeg, Int32Array); lgAng = grow(lgAng, Float32Array); lgNext = grow(lgNext, Int32Array);
+    }
+    const hc = lgHash(Math.floor(x / lgCell), Math.floor(y / lgCell));
+    lgX[lgN] = x; lgY[lgN] = y; lgOwn[lgN] = own; lgSeg[lgN] = seg; lgAng[lgN] = ang;
+    lgNext[lgN] = lgHead[hc];
+    lgHead[hc] = lgN++;
+  }
+  // Two steps of one plant are close relatives if one is within a few
+  // generations of the other, or they share a near ancestor (a fork).
+  // Within one plant only a real crossing counts: the classic rules draw
+  // some branches exactly over others, and those overlaps are not touches.
+  const lgAnc = new Int32Array(6);
+  function lgRelated(par, a, b) {
+    let n = 0;
+    for (let s = a; s >= 0 && n < 6; s = par[s]) lgAnc[n++] = s;
+    for (let s = b, m = 0; s >= 0 && m < 6; s = par[s], m++) for (let i = 0; i < n; i++) if (lgAnc[i] === s) return true;
+    return false;
+  }
+  function lgTouches(x, y, own, seg, par, r, ang) {
+    const cx = Math.floor(x / lgCell), cy = Math.floor(y / lgCell), r2 = r * r;
+    for (let ix = cx - 1; ix <= cx + 1; ix++) {
+      for (let iy = cy - 1; iy <= cy + 1; iy++) {
+        for (let j = lgHead[lgHash(ix, iy)]; j >= 0; j = lgNext[j]) {
+          const dx = lgX[j] - x, dy = lgY[j] - y;
+          if (dx * dx + dy * dy >= r2) continue;
+          if (lgOwn[j] !== own) return true;
+          if (Math.abs(Math.sin(lgAng[j] - ang)) > 0.45 && !lgRelated(par, seg, lgSeg[j])) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // Size and place a plant so it fits. Each main plant reaches from the root
+  // disc in the centre to near the edge of a circle; seeds are smaller and
+  // grow away from the centre from where you clicked. Curves are centred.
   function fitPlant(p) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     const grow = (x, y) => { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; };
@@ -2588,7 +2666,9 @@
       (b, x0, y0, x1, y1) => { grow(x0, y0); grow(x1, y1); });
     if (!isFinite(minX)) { minX = minY = 0; maxX = maxY = 1; }
     const bw = Math.max(1e-6, maxX - minX), bh = Math.max(1e-6, maxY - minY);
-    if (plant) {
+    if (plant && p.main && lsysRadial()) {
+      p.len = (0.47 * Math.min(W, H) - lsysR0()) / Math.max(1e-6, -minY) * lsysSize;
+    } else if (plant) {
       const s = (p.main ? Math.min(0.8 * H / bh, 0.9 * W / bw) : Math.min(0.36 * H / bh, 0.36 * W / bw)) * lsysSize;
       p.len = s;
       p.x = p.main ? W / 2 - (minX + maxX) / 2 * s : p.ax;
@@ -2600,21 +2680,33 @@
       p.y = (p.main ? H / 2 : p.ay) - (minY + maxY) / 2 * s;
     }
   }
-  function makePlant(main, ax, ay) {
+  // A plant. A main plant grows outward from the root disc along `dir`; a
+  // seed grows away from the centre, starting where you clicked.
+  function makePlant(main, ax, ay, dir = 0) {
     const n = main ? lsysN : Math.max(1, lsysN - 1);
     const { str, used } = expandLSystem(lsysSys, n);
+    const c = compileLSystem(str);
+    const plant = lsysKind === 'plant';
     const p = {
-      c: compileLSystem(str), used, main, ax, ay,
-      rot: lsysKind === 'plant' ? 0 : Math.random() * Math.PI * 2,
-      angJit: lsysKind === 'plant' ? 1 + (Math.random() * 2 - 1) * 0.06 : 1,
-      G: 0, phase: 'grow', alpha: 1, hold: 0,
+      id: lsysNextId++, c, used, main, ax, ay, dir,
+      block: new Uint8Array(c.nSeg),
+      rot: plant ? 0 : Math.random() * Math.PI * 2,
+      angJit: plant && !lsysRadial() ? 1 + (Math.random() * 2 - 1) * 0.06 : 1,
+      G: 0, phase: 'grow', alpha: 1, hold: main ? lsysHold : 18 + Math.random() * 10,
     };
+    p.h0 = !plant ? p.rot : lsysRadial() && !main ? Math.atan2(ay - H / 2, ax - W / 2) : -Math.PI / 2;
     fitPlant(p);
     return p;
   }
+  // The main plant, or the ring of main plants, all growing together
+  function addMainPlants() {
+    lsysHold = 18 + Math.random() * 10;
+    if (lsysRadial()) for (let i = 0; i < lsysK; i++) plants.push(makePlant(true, 0, 0, lsysBase + (i * 2 * Math.PI) / lsysK));
+    else plants.push(makePlant(true));
+  }
   function regrowPlants() {
     const old = plants.splice(0);
-    plants.push(makePlant(true));
+    addMainPlants();
     for (const p of old) if (!p.main) plants.push(makePlant(false, p.ax, p.ay));
   }
   function refitPlants() { for (const p of plants) fitPlant(p); }
@@ -2633,63 +2725,73 @@
     lsysAngle = Math.round(base * (0.9 + Math.random() * 0.2) * 10) / 10;
     lsysJ = lsysKind === 'plant' ? Math.round((0.04 + Math.random() * 0.14) * 100) / 100 : 0;
     lsysWind = Math.round((0.5 + Math.random() * 0.7) * 100) / 100;
+    lsysBase = Math.random() * Math.PI * 2;
     lsysMusicAng = lsysMusicWind = true;
     regrowPlants();
   }
   function lsysSpec() {
     const main = () => plants.find((p) => p.main);
-    return {
-      params: [
-        {
-          sym: 'δ', desc: 'turning angle in degrees (mid frequencies)', lo: 5, hi: 120, dp: 1,
-          get: () => lsysAngle, set: (v) => { lsysAngle = v; refitPlants(); }, live: () => lsysAngLive,
-          music: { get: () => lsysMusicAng, set: (on) => { lsysMusicAng = on; } },
+    const rows = [
+      {
+        sym: 'δ', desc: 'turning angle in degrees (mid frequencies)', lo: 5, hi: 120, dp: 1,
+        get: () => lsysAngle, set: (v) => { lsysAngle = v; refitPlants(); }, live: () => lsysAngLive,
+        music: { get: () => lsysMusicAng, set: (on) => { lsysMusicAng = on; } },
+      },
+      {
+        sym: 'n', desc: 'rewriting rounds', lo: 1, hi: 14, dp: 0,
+        get: () => lsysN, set: (v) => { if (Math.round(v) !== lsysN) { lsysN = Math.round(v); regrowPlants(); } },
+        live: () => main()?.used ?? lsysN,
+        noteFn: () => {
+          const m = main();
+          if (!m) return '';
+          return m.used < lsysN
+            ? `drawn with ${m.used} rounds: more would pass ${LSYS_MAX_SEG.toLocaleString()} steps`
+            : `${m.c.nSeg.toLocaleString()} steps per plant`;
         },
-        {
-          sym: 'n', desc: 'rewriting rounds', lo: 1, hi: 14, dp: 0,
-          get: () => lsysN, set: (v) => { if (Math.round(v) !== lsysN) { lsysN = Math.round(v); regrowPlants(); } },
-          live: () => main()?.used ?? lsysN,
-          noteFn: () => {
-            const m = main();
-            if (!m) return '';
-            return m.used < lsysN
-              ? `drawn with ${m.used} rounds: more would pass ${LSYS_MAX_SEG.toLocaleString()} steps`
-              : `${m.c.nSeg.toLocaleString()} steps`;
-          },
+      },
+    ];
+    if (lsysKind === 'plant') {
+      rows.push({
+        sym: 'k', desc: 'plants around the centre', lo: 1, hi: 6, dp: 0,
+        get: () => lsysK, set: (v) => { if (Math.round(v) !== lsysK) { lsysK = Math.round(v); regrowPlants(); } },
+        live: () => lsysK,
+      });
+    }
+    rows.push(
+      {
+        sym: 'J', desc: 'randomness of each turn', lo: 0, hi: 0.5, dp: 2,
+        get: () => lsysJ, set: (v) => { lsysJ = v; refitPlants(); }, live: () => lsysJ,
+      },
+      {
+        sym: 'w', desc: lsysKind === 'plant' ? 'wind strength (bass); around the centre it swirls' : 'wave strength (bass)', lo: 0, hi: 2, dp: 2,
+        get: () => lsysWind, set: (v) => { lsysWind = v; }, live: () => lsysWindLive + lsysGust,
+        music: { get: () => lsysMusicWind, set: (on) => { lsysMusicWind = on; } },
+      },
+      {
+        sym: 's', desc: 'size', lo: 0.3, hi: 1.3, dp: 2,
+        get: () => lsysSize, set: (v) => { lsysSize = v; refitPlants(); }, live: () => lsysSize,
+      },
+      {
+        type: 'text', desc: 'Rules: a start line, then one rule per line. Add (0.5) after a rule to give it a probability.',
+        get: () => lsysText,
+        set: (text) => {
+          let sys;
+          try { sys = parseLSystem(text); } catch (err) { return err.message; }
+          lsysSys = sys;
+          lsysText = text.trim();
+          if (!lsysPreset || lsysText !== `axiom: ${lsysPreset.axiom}\n${lsysPreset.rules}`) lsysName = 'Your L-system';
+          regrowPlants();
+          lsysLabel();
+          return null;
         },
-        {
-          sym: 'J', desc: 'randomness of each turn', lo: 0, hi: 0.5, dp: 2,
-          get: () => lsysJ, set: (v) => { lsysJ = v; refitPlants(); }, live: () => lsysJ,
-        },
-        {
-          sym: 'w', desc: 'wind strength (bass)', lo: 0, hi: 2, dp: 2,
-          get: () => lsysWind, set: (v) => { lsysWind = v; }, live: () => lsysWindLive + lsysGust,
-          music: { get: () => lsysMusicWind, set: (on) => { lsysMusicWind = on; } },
-        },
-        {
-          sym: 's', desc: 'size', lo: 0.3, hi: 1.3, dp: 2,
-          get: () => lsysSize, set: (v) => { lsysSize = v; refitPlants(); }, live: () => lsysSize,
-        },
-        {
-          type: 'text', desc: 'Rules: a start line, then one rule per line. Add (0.5) after a rule to give it a probability.',
-          get: () => lsysText,
-          set: (text) => {
-            let sys;
-            try { sys = parseLSystem(text); } catch (err) { return err.message; }
-            lsysSys = sys;
-            lsysText = text.trim();
-            if (!lsysPreset || lsysText !== `axiom: ${lsysPreset.axiom}\n${lsysPreset.rules}`) lsysName = 'Your L-system';
-            regrowPlants();
-            lsysLabel();
-            return null;
-          },
-        },
-      ],
-      randomize: randomizeLSystem,
-    };
+      },
+    );
+    return { params: rows, randomize: randomizeLSystem };
   }
 
-  // Pick a system at random (never the same twice in a row) and grow it
+  // Pick a system at random (never the same twice in a row) and grow it.
+  // Plants grow as a ring of 3–4 round a root disc in the centre; curves are
+  // drawn in the centre.
   function pickLSystem() {
     let pr;
     do pr = LSYS_PRESETS[(Math.random() * LSYS_PRESETS.length) | 0];
@@ -2700,7 +2802,9 @@
     lsysText = `axiom: ${pr.axiom}\n${pr.rules}`;
     lsysSys = parseLSystem(lsysText);
     lsysN = pr.n;
+    lsysK = pr.kind === 'plant' ? 3 + (Math.random() < 0.5 ? 1 : 0) : 1;
     lsysSize = 1;
+    lsysSpin = 0;
     plants.length = 0;
     petals.length = 0;
     lsysMidAvg = mood.mid;
@@ -2735,6 +2839,7 @@
     const live = isLive();
     const h = hue + tone * 140;
     const plant = lsysKind === 'plant';
+    const radial = lsysRadial();
     lsysSpurt = Math.max(0, lsysSpurt - dt * 0.8);
     lsysGust *= Math.exp(-1.2 * dt);
 
@@ -2742,18 +2847,24 @@
     lsysMidAvg = follow(lsysMidAvg, live ? mood.mid : 0, 0.25, 0.2, dt);
     const bendA = live ? Math.max(-0.25, Math.min(0.25, 1.5 * (mood.mid - lsysMidAvg))) : 0;
     lsysAngLive = lsysMusicAng ? lsysAngle * (1 + bendA + 0.03 * Math.sin(t * 0.4)) : lsysAngle;
-    // Wind: a gentle breeze, gusts from the bass, and gusts you drag in
+    // Wind: a gentle breeze, gusts from the bass, and gusts you drag in.
+    // Around the centre every branch bends the same way round: a swirl.
     const breeze = 0.35 * Math.sin(t * 0.5) + 0.2 * Math.sin(t * 1.3 + 1);
     lsysWindLive = lsysWind * (lsysMusicWind
       ? breeze + (live ? 1.4 * mood.bass * (0.7 + 0.3 * Math.sin(t * 2.1)) : 0)
       : breeze);
     const wind = lsysWindLive + lsysGust;
+    // The ring turns slowly, faster when the music is louder
+    lsysSpin += dt * (0.02 + mood.level * 0.08);
 
     if (t - lsysInfoAt > 0.15) {
       lsysInfoAt = t;
       const el = document.getElementById('lsysInfo');
       const m = plants.find((p) => p.main);
-      if (el && m) el.textContent = `n = ${m.used},  δ = ${lsysAngLive.toFixed(1)}°,  ${m.c.nSeg.toLocaleString()} steps`;
+      if (el && m) {
+        el.textContent = `n = ${m.used},  δ = ${lsysAngLive.toFixed(1)}°,  ${m.c.nSeg.toLocaleString()} steps` +
+          (radial ? `,  ${lsysK} plants round the centre` : '');
+      }
     }
 
     // Each depth (trunk → twigs) or each stretch of a curve follows one part of the spectrum
@@ -2765,36 +2876,78 @@
       energy.push(live ? sum / (hi - lo) : 0.05);
     }
 
-    lsysTips.length = 0;
+    // Grow, hold, fade. When the main plants have faded, they grow again together.
     const rate = 0.6 + mood.level * 1.6 + lsysSpurt;
     for (let pi = plants.length - 1; pi >= 0; pi--) {
       const p = plants[pi];
-      // Grow, hold, fade; the main plant then grows again (a new variation)
       if (p.phase === 'grow') {
         p.G += (p.c.maxDist / 14) * rate * dt;
-        if (p.G >= p.c.maxDist + 1) { p.phase = 'hold'; p.hold = 18 + Math.random() * 10; }
+        if (p.G >= p.c.maxDist + 1) p.phase = 'hold';
       } else if (p.phase === 'hold') {
         p.hold -= dt;
         if (p.hold <= 0) p.phase = 'fade';
       } else {
         p.alpha -= dt / 3;
-        if (p.alpha <= 0) {
-          if (p.main) plants[pi] = makePlant(true);
-          else plants.splice(pi, 1);
-          continue;
-        }
+        if (p.alpha <= 0) plants.splice(pi, 1);
       }
+    }
+    if (!plants.some((p) => p.main)) addMainPlants();
 
+    // Touching only matters while something grows next to something else
+    const touching = plant && plants.some((p) => p.phase === 'grow');
+    if (touching) {
+      lgHead.fill(-1);
+      lgN = 0;
+      lgCell = Math.max(3, 0.7 * Math.max(...plants.map((p) => p.len)));
+    }
+    const front = [];
+
+    // The root disc in the centre, pulsing with the bass
+    const r0 = lsysR0();
+    if (radial) {
+      const rr = r0 * (0.85 + mood.bass * 0.15 + lsysSpurt * 0.05);
+      const g = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, rr * 1.6);
+      g.addColorStop(0, `hsla(${h - 60}, 70%, ${55 + mood.bass * 20}%, 0.95)`);
+      g.addColorStop(0.6, `hsla(${h - 50}, 60%, 40%, 0.6)`);
+      g.addColorStop(1, `hsla(${h - 40}, 60%, 30%, 0)`);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(W / 2, H / 2, rr * 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    lsysTips.length = 0;
+    lsysKnots.length = 0;
+    for (const p of plants) {
       for (const b of lsysBuf) b.length = 0;
+      let x = p.x, y = p.y, h0 = p.h0;
+      if (radial && p.main) {
+        const a = p.dir + lsysSpin;
+        x = W / 2 + Math.cos(a) * r0;
+        y = H / 2 + Math.sin(a) * r0;
+        h0 = a;
+      }
       const waveK = (2 * Math.PI * 3) / Math.max(1, p.c.nSeg);
       const tipStart = lsysTips.length;
+      const growing = touching && p.phase === 'grow';
+      const d0 = p.c.d0, G = p.G, id = p.id;
       walkLSystem(p.c, {
-        x: p.x, y: p.y, h: plant ? -Math.PI / 2 : p.rot, len: p.len,
-        ang: lsysAngLive * Math.PI / 180 * p.angJit, J: lsysJ, G: p.G, plant,
+        x, y, h: h0, len: p.len,
+        ang: lsysAngLive * Math.PI / 180 * p.angJit, J: lsysJ, G, plant, block: p.block,
         bend: plant ? 0.18 * wind : 0,
         waveA: plant ? 0 : (0.05 + 0.2 * Math.min(2, Math.abs(wind))) * waveK, waveK, wavePh: t * 1.5,
-      }, (b, x0, y0, x1, y1) => { lsysBuf[b].push(x0, y0, x1, y1); },
-      (x, y, k) => { if (lsysTips.length - tipStart < 1800) lsysTips.push(x, y, k); });
+      }, (b, x0, y0, x1, y1, k) => {
+        lsysBuf[b].push(x0, y0, x1, y1);
+        if (touching) {
+          const sa = Math.atan2(y1 - y0, x1 - x0);
+          lgAdd(x1, y1, id, k, sa);
+          lgAdd((x0 + x1) / 2, (y0 + y1) / 2, id, k, sa);
+          if (growing && d0[k] >= G - 1.5) front.push(p, k, x1, y1, sa);
+        }
+      },
+      (tx, ty, k) => { if (lsysTips.length - tipStart < 1800) lsysTips.push(tx, ty, k); },
+      (kx, ky) => { if (lsysKnots.length < 1200) lsysKnots.push(kx, ky); });
 
       ctx.globalCompositeOperation = 'source-over';
       ctx.lineCap = 'round';
@@ -2814,8 +2967,28 @@
       ctx.globalAlpha = 1;
     }
 
-    // Blossoms at the tips twinkle with the treble
+    // A growing twig that reaches another branch (of another plant, or a
+    // branch of its own plant that is not a close relative) stops there for
+    // good. Thick limbs, which carry much more growth, push past.
+    for (let i = 0; i < front.length; i += 5) {
+      const p = front[i], k = front[i + 1];
+      if (!p.block[k] && p.c.rem[k] <= Math.max(12, p.c.nSeg * 0.006) && lgTouches(front[i + 2], front[i + 3], p.id, k, p.c.par, Math.max(2.5, 0.6 * p.len), front[i + 4])) p.block[k] = 1;
+    }
+
     ctx.globalCompositeOperation = 'lighter';
+    // Knots where branches met glow, pulse with the bass and flash on beats
+    if (lsysKnots.length) {
+      ctx.fillStyle = `hsl(${h + 60}, 90%, 78%)`;
+      const kr = 2 + mood.bass * 3 + lsysSpurt * 3;
+      ctx.globalAlpha = 0.55 + lsysSpurt * 0.3;
+      ctx.beginPath();
+      for (let i = 0; i < lsysKnots.length; i += 2) {
+        ctx.moveTo(lsysKnots[i] + kr, lsysKnots[i + 1]);
+        ctx.arc(lsysKnots[i], lsysKnots[i + 1], kr, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+    // Blossoms at the tips twinkle with the treble
     ctx.fillStyle = `hsl(${h + 140}, 85%, 75%)`;
     const nt = lsysTips.length / 3;
     const stride = Math.max(1, Math.ceil(nt / 500));
