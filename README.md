@@ -51,23 +51,9 @@ The music sets the temperature (the noise strength σ), beats kick it up, bass a
 
 **Scene 5: strange attractors**
 
-Chaotic 3-D systems with a small noise term added, so each is really a stochastic differential equation `dX = f(X; a, b) dt + σ dW`. Each time the scene appears it picks one of six systems at random, and also picks random starting parameters (from ranges checked to stay chaotic), a random camera path (spin direction, tilt and roll) and a random colour scheme (colours by spectrum group, by speed, or by height), so no two visits look the same. The name, equations and live parameter values are shown in the top-left corner; the refresh button (or M) picks another. About 1,500 particles are stepped with 4th-order Runge–Kutta plus an Euler–Maruyama noise step, and their fading trails draw the attractor in perspective.
+Chaotic 3-D systems (Lorenz, Rössler, Aizawa, Thomas, Halvorsen, Chen) with a small noise term, stepped with 4th-order Runge–Kutta plus an Euler–Maruyama noise step. About 1,500 particles draw the attractor in rotating perspective. Each system's main parameter runs from a calm value (a simple loop or spiral) to a chaotic one, crossing its bifurcations; loudness, measured against the song's own quiet and loud parts, moves it along that path. Mids bend a second parameter, treble sets the noise, beats knot, shock or jolt the cloud, and a drop (quiet to loud) collapses every particle into one point to rebuild the attractor. A click places a 3-D whirlpool force that bends nearby paths while held and fades over about 3 seconds; drag turns the view. Full details: [log/dynamical-systems.md](log/dynamical-systems.md).
 
-| System | Equations | Bass bends | Mids bend |
-| ------ | --------- | ---------- | --------- |
-| Lorenz | ẋ = σ₀(y − x), ẏ = x(ρ − z) − y, ż = xy − βz | ρ: 28–45 | β: 2–3.2 |
-| Rössler | ẋ = −y − z, ẏ = x + ay, ż = b + z(x − c) | c: 5.7–9.5 | a: 0.17–0.23 |
-| Aizawa | ẋ = (z − b)x − dy, ẏ = dx + (z − b)y, ż = c + az − z³/3 − (x² + y²)(1 + ez) + fzx³ | a: 0.93–1.0 | d: 3.3–3.7 |
-| Thomas | ẋ = sin(ky) − bx, and cyclically | b: 0.15–0.21 | k: 0.9–1.1 |
-| Halvorsen | ẋ = −ax − 4y − 4z − y², and cyclically | a: 1.27–1.5 | — |
-| Chen | ẋ = a(y − x), ẏ = (c − a)x − xz + cy, ż = xy − bz | c: 23.5–27.5 | b: 2.5–3.5 |
-
-- **Parameters** = random base + slow random drift (an Ornstein–Uhlenbeck walk, so the shape keeps changing even in quiet passages) + music + beat jolts. The music is measured against the song's own running average, so a parameter swings when the bass (or mids) rise and fall instead of sitting at one end of its range.
-- **Treble** sets the noise σ (the picture gets fuzzier with bright, busy sound); beats spike it.
-- **Loudness** makes time run faster; mids spin the camera faster; bass and beats breathe the zoom.
-- **Beats** do one of three things at random: drop a knot of particles that glows white and unravels (sensitive dependence on initial conditions), knock the whole cloud one way so the flow folds it back (a shock), or jolt one parameter for a moment.
-- **Click** drops a knot on the particle nearest the click; **drag** turns the attractor.
-- The view follows the cloud as the parameters change its size and position. Particles that escape a fixed bound are put back on the attractor.
+**Editing parameters (Brownian and attractor scenes):** press **Tune** next to the refresh button (or P). Each parameter has a slider and a number box that set its resting value, starting from a random value; a **Music** checkbox decides whether the music (and slow random drift) moves it, and **Randomize** picks new values.
 
 **Scene 6: Game of Life**
 
@@ -97,6 +83,7 @@ Click a cell to light it (or click a lit one to turn it off), and drag to light 
 | Space | Play / pause       |
 | S     | Switch background  |
 | M     | New random equation / system / rule (Brownian, attractor and Life scenes) |
+| P     | Open or close the parameter editor (Brownian and attractor scenes) |
 | B     | Show / hide bars   |
 | L     | Show / hide the library |
 | F     | Toggle full screen (or the full-screen button in the control bar) |
@@ -116,6 +103,7 @@ The control bar hides after 3 seconds of no mouse movement while music plays; mo
 | Space | Play / pause       |
 | S     | Switch background  |
 | M     | New random equation / system / rule (Brownian, attractor and Life scenes) |
+| P     | Open or close the parameter editor (Brownian and attractor scenes) |
 | B     | Show / hide bars   |
 | L     | Show / hide the library |
 | F     | Toggle full screen (or the full-screen button in the control bar) |

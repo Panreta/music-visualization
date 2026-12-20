@@ -411,12 +411,13 @@
   barsBtn.addEventListener('click', (e) => { setBars(!showBars); e.currentTarget.blur(); });
 
   window.addEventListener('keydown', (e) => {
-    if (e.target === seek || e.target === volume) return;
+    if (e.target.tagName === 'INPUT') return;
     if (e.code === 'Space') { e.preventDefault(); if (mode === 'play') togglePlay(); }
     else if (e.key === 'b' || e.key === 'B') setBars(!showBars);
     else if (e.key === 'l' || e.key === 'L') setLibraryOpen(library.hidden);
     else if (e.key === 's' || e.key === 'S') nextScene();
     else if (e.key === 'm' || e.key === 'M') refreshModel();
+    else if (e.key === 'p' || e.key === 'P') setTuneOpen(!tuneOpen);
     else if (e.key === 'f' || e.key === 'F') toggleFullscreen();
   });
 
@@ -1250,6 +1251,100 @@
   let brownModel = null;
   let brownKick = 0;
 
+  // ---------- Parameter editor ----------
+  // The Tune button (or P) opens sliders for the current equation's
+  // parameters. A scene hands over a spec:
+  //   { params: [{ sym, desc, lo, hi, dp, note?, get(), set(v), live(), music? }],
+  //     randomize() }
+  // where music = { get(), set(on) } when the music can move that parameter.
+  // Each slider sets the resting value; with Music on, the music (and a slow
+  // random drift) moves it around that value; with Music off it stays put.
+  const tuneBtn = $('tuneBtn');
+  const paramPanel = $('paramPanel');
+  let tuneSpec = null, tuneOpen = false, tuneRows = [];
+  function setTuneOpen(open) {
+    tuneOpen = open && !!tuneSpec;
+    paramPanel.hidden = !tuneOpen;
+    tuneBtn.setAttribute('aria-expanded', String(tuneOpen));
+    modelLabel.classList.toggle('tuning', tuneOpen);
+    if (tuneOpen) buildParamPanel();
+  }
+  function setTuneSpec(spec) {
+    tuneSpec = spec;
+    tuneBtn.hidden = !spec;
+    if (!spec) setTuneOpen(false);
+    else if (tuneOpen) buildParamPanel();
+  }
+  const fmtNum = (v, dp) => Number(v).toFixed(dp);
+  function buildParamPanel() {
+    paramPanel.textContent = '';
+    tuneRows = [];
+    if (!tuneSpec) return;
+    for (const q of tuneSpec.params) {
+      const min = Math.min(q.lo, q.hi), max = Math.max(q.lo, q.hi);
+      const step = Math.pow(10, -q.dp);
+      const row = document.createElement('div');
+      row.className = 'pp-row';
+      const head = document.createElement('div');
+      head.className = 'pp-head';
+      const sym = document.createElement('span'); sym.className = 'pp-sym'; sym.textContent = q.sym;
+      const desc = document.createElement('span'); desc.className = 'pp-desc'; desc.textContent = q.desc;
+      const now = document.createElement('span'); now.className = 'pp-now';
+      head.append(sym, desc, now);
+      const ctl = document.createElement('div');
+      ctl.className = 'pp-ctl';
+      const range = document.createElement('input');
+      range.type = 'range'; range.min = min; range.max = max; range.step = step;
+      range.value = q.get();
+      range.setAttribute('aria-label', `${q.sym}: ${q.desc}`);
+      const num = document.createElement('input');
+      num.type = 'number'; num.className = 'pp-num'; num.min = min; num.max = max; num.step = step;
+      num.value = fmtNum(q.get(), q.dp);
+      num.setAttribute('aria-label', `${q.sym} value`);
+      range.addEventListener('input', () => { q.set(+range.value); num.value = fmtNum(range.value, q.dp); });
+      num.addEventListener('change', () => {
+        const v = Math.min(max, Math.max(min, +num.value || 0));
+        q.set(v); range.value = v; num.value = fmtNum(v, q.dp);
+      });
+      ctl.append(range, num);
+      if (q.music) {
+        const lab = document.createElement('label');
+        lab.className = 'pp-music';
+        lab.title = 'On: the music and a slow random drift move this value around your setting. Off: it stays exactly where you set it.';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.checked = q.music.get();
+        cb.addEventListener('change', () => q.music.set(cb.checked));
+        lab.append(cb, document.createTextNode('Music'));
+        ctl.append(lab);
+      }
+      row.append(head, ctl);
+      if (q.note) {
+        const note = document.createElement('span'); note.className = 'pp-note'; note.textContent = q.note;
+        row.append(note);
+      }
+      paramPanel.append(row);
+      tuneRows.push({ q, now });
+    }
+    const foot = document.createElement('div');
+    foot.className = 'pp-foot';
+    const help = document.createElement('span');
+    help.className = 'pp-help';
+    help.textContent = 'Sliders set the resting value; "now" is the live value.';
+    const dice = document.createElement('button');
+    dice.className = 'pp-dice';
+    dice.textContent = 'Randomize';
+    dice.title = 'New random values for this equation';
+    dice.addEventListener('click', () => { tuneSpec.randomize(); buildParamPanel(); });
+    foot.append(help, dice);
+    paramPanel.append(foot);
+    updateParamPanel();
+  }
+  function updateParamPanel() {
+    if (!tuneOpen) return;
+    for (const r of tuneRows) r.now.textContent = 'now ' + fmtNum(r.q.live(), r.q.dp);
+  }
+  tuneBtn.addEventListener('click', (e) => { setTuneOpen(!tuneOpen); e.currentTarget.blur(); });
+
   // Standard normal sample (Box–Muller)
   function gauss() {
     let u = 0;
@@ -1260,16 +1355,23 @@
   const unit = () => Math.min(W, H);
 
   // Each model: init(p) places a particle, place(p, x, y) moves it to a point,
-  // step(p, dt, temp) advances it and returns false if it jumped (so no trail
+  // step(p, dt) advances it and returns false if it jumped (so no trail
   // segment is drawn across the screen).
+  // Each model lists its parameters: a default, the range the slider allows,
+  // and (for some) how the music moves it. temp is the temperature set by the
+  // loudness and beats; noise strengths are multiplied by it.
+  const byTemp = (v, m) => v * m.temp;
   const BROWN_MODELS = [
     {
       name: 'Wiener process (pure Brownian motion)',
       eq: 'dX = σ dW',
+      params: [
+        { key: 'sigma', sym: 'σ', desc: 'noise strength', def: 0.07, lo: 0.01, hi: 0.25, dp: 3, music: byTemp },
+      ],
       init(p) { p.x = Math.random() * W; p.y = Math.random() * H; },
       place(p, x, y) { p.x = x; p.y = y; },
-      step(p, dt, temp) {
-        const s = unit() * 0.07 * temp * Math.sqrt(dt);
+      step(p, dt) {
+        const s = unit() * this.v.sigma * Math.sqrt(dt);
         p.x += s * gauss();
         p.y += s * gauss();
         // The screen wraps around like a torus
@@ -1282,6 +1384,10 @@
     {
       name: 'Ornstein–Uhlenbeck process',
       eq: 'dX = θ(μ − X) dt + σ dW',
+      params: [
+        { key: 'theta', sym: 'θ', desc: 'pull toward the centres', def: 0.9, lo: 0.1, hi: 4, dp: 2 },
+        { key: 'sigma', sym: 'σ', desc: 'noise strength', def: 0.11, lo: 0.02, hi: 0.35, dp: 3, music: byTemp },
+      ],
       anchors: [],
       prepare(t) {
         // Four drifting centres μ that the particles are pulled toward
@@ -1292,10 +1398,10 @@
       },
       init(p) { p.k = (Math.random() * 4) | 0; p.x = Math.random() * W; p.y = Math.random() * H; },
       place(p, x, y) { p.x = x; p.y = y; },
-      step(p, dt, temp) {
+      step(p, dt) {
         const [mx, my] = this.anchors[p.k];
-        const theta = 0.9;
-        const s = unit() * 0.11 * temp * Math.sqrt(dt);
+        const theta = this.v.theta;
+        const s = unit() * this.v.sigma * Math.sqrt(dt);
         p.x += theta * (mx - p.x) * dt + s * gauss();
         p.y += theta * (my - p.y) * dt + s * gauss();
         return true;
@@ -1304,6 +1410,10 @@
     {
       name: 'Geometric Brownian motion (radial)',
       eq: 'dR = μR dt + σR dW',
+      params: [
+        { key: 'mu', sym: 'μ', desc: 'growth rate', def: 0.15, lo: -0.2, hi: 0.6, dp: 3, music: (v) => v + mood.bass * 0.4 },
+        { key: 'sigma', sym: 'σ', desc: 'volatility', def: 0.5, lo: 0.1, hi: 1, dp: 3, music: (v, m) => v * (0.7 + 0.3 * m.temp) },
+      ],
       init(p) {
         p.r = unit() * (0.01 + Math.random() * 0.05);
         p.a = Math.random() * Math.PI * 2;
@@ -1315,9 +1425,8 @@
         p.a = Math.atan2(y - H / 2, x - W / 2);
         p.x = x; p.y = y;
       },
-      step(p, dt, temp) {
-        const mu = 0.15 + mood.bass * 0.4;
-        const sigma = 0.35 + 0.15 * temp;
+      step(p, dt) {
+        const mu = this.v.mu, sigma = this.v.sigma;
         // Exact GBM step: R ← R·exp((μ − σ²/2)dt + σ√dt·N)
         p.r *= Math.exp((mu - sigma * sigma / 2) * dt + sigma * Math.sqrt(dt) * gauss());
         p.a += 0.5 * Math.sqrt(dt) * gauss();
@@ -1330,6 +1439,11 @@
     {
       name: 'Langevin dynamics in a double-well potential',
       eq: 'dV = −γV dt − ∇U(X) dt + σ dW,   U = k(x² − 1)²',
+      params: [
+        { key: 'gamma', sym: 'γ', desc: 'friction', def: 1.2, lo: 0.1, hi: 4, dp: 2 },
+        { key: 'k', sym: 'k', desc: 'height of the hill between the wells', def: 2.5, lo: 0.5, hi: 8, dp: 2 },
+        { key: 'sigma', sym: 'σ', desc: 'noise strength', def: 0.9, lo: 0.1, hi: 2.5, dp: 2, music: byTemp },
+      ],
       // Works in units where the two wells sit at u = ±1
       toScreen(p) { p.x = W / 2 + p.u * W * 0.28; p.y = H / 2 + p.v * H * 0.25; },
       init(p) {
@@ -1344,13 +1458,15 @@
         p.du = 0; p.dv = 0;
         p.x = x; p.y = y;
       },
-      step(p, dt, temp) {
-        const gamma = 1.2, k = 2.5, k2 = 3;
-        const s = 0.9 * temp * Math.sqrt(dt);
+      step(p, dt) {
+        const gamma = this.v.gamma, k = this.v.k, k2 = 3;
+        const s = this.v.sigma * Math.sqrt(dt);
         p.du += (-gamma * p.du - 4 * k * p.u * (p.u * p.u - 1)) * dt + s * gauss();
         p.dv += (-gamma * p.dv - k2 * p.v) * dt + s * gauss();
         p.u += p.du * dt;
         p.v += p.dv * dt;
+        // Keep a particle that is flung far away on the screen
+        if (Math.abs(p.u) > 4 || Math.abs(p.v) > 4) { this.init(p); return false; }
         this.toScreen(p);
         return true;
       },
@@ -1358,12 +1474,16 @@
     {
       name: 'Rotating Ornstein–Uhlenbeck (stochastic vortex)',
       eq: 'dX = (−θX + ωJX) dt + σ dW',
+      params: [
+        { key: 'theta', sym: 'θ', desc: 'pull toward the centre', def: 0.22, lo: 0.02, hi: 1.5, dp: 3 },
+        { key: 'omega', sym: 'ω', desc: 'spin speed (negative = other way)', def: 1.4, lo: -4, hi: 4, dp: 2, music: (v) => v + Math.sign(v || 1) * mood.mid * 2.5 },
+        { key: 'sigma', sym: 'σ', desc: 'noise strength', def: 0.05, lo: 0.005, hi: 0.2, dp: 3, music: byTemp },
+      ],
       init(p) { p.x = W / 2 + gauss() * unit() * 0.18; p.y = H / 2 + gauss() * unit() * 0.18; },
       place(p, x, y) { p.x = x; p.y = y; },
-      step(p, dt, temp) {
-        // Weak noise and a strong spin, so the swirl shows through the jitter
-        const theta = 0.22, omega = 1.4 + mood.mid * 2.5;
-        const s = unit() * 0.05 * temp * Math.sqrt(dt);
+      step(p, dt) {
+        const theta = this.v.theta, omega = this.v.omega;
+        const s = unit() * this.v.sigma * Math.sqrt(dt);
         const x = p.x - W / 2, y = p.y - H / 2;
         p.x += (-theta * x - omega * y) * dt + s * gauss();
         p.y += (-theta * y + omega * x) * dt + s * gauss();
@@ -1371,6 +1491,35 @@
       },
     },
   ];
+  for (const m of BROWN_MODELS) { m.base = {}; m.musicOn = {}; m.v = {}; m.temp = 1; }
+
+  // Random starting values: each default scaled by 0.6–1.4, kept in range
+  function randomizeBrownian(m) {
+    for (const q of m.params) {
+      const v = q.def * (0.6 + Math.random() * 0.8);
+      m.base[q.key] = Math.min(Math.max(q.lo, q.hi), Math.max(Math.min(q.lo, q.hi), v));
+      m.musicOn[q.key] = true;
+    }
+  }
+  // Live values: the resting value, moved by the music where allowed
+  function brownianValues(m) {
+    for (const q of m.params) {
+      const b = m.base[q.key];
+      m.v[q.key] = q.music && m.musicOn[q.key] ? q.music(b, m) : b;
+    }
+  }
+  function brownianSpec(m) {
+    return {
+      params: m.params.map((q) => ({
+        sym: q.sym, desc: q.desc, lo: q.lo, hi: q.hi, dp: q.dp,
+        get: () => m.base[q.key],
+        set: (v) => { m.base[q.key] = v; },
+        live: () => m.v[q.key] ?? m.base[q.key],
+        music: q.music ? { get: () => m.musicOn[q.key], set: (on) => { m.musicOn[q.key] = on; } } : null,
+      })),
+      randomize: () => randomizeBrownian(m),
+    };
+  }
 
   function resizeBrownTrail() {
     btrail.width = Math.max(1, Math.round(W));
@@ -1386,6 +1535,9 @@
     do m = BROWN_MODELS[(Math.random() * BROWN_MODELS.length) | 0];
     while (m === brownModel && BROWN_MODELS.length > 1);
     brownModel = m;
+    randomizeBrownian(m);
+    m.temp = 1;
+    brownianValues(m);
     brown.length = 0;
     for (let i = 0; i < BROWN_N; i++) {
       const p = { g: i % BROWN_GROUPS };
@@ -1394,6 +1546,7 @@
     }
     bctx.clearRect(0, 0, btrail.width, btrail.height);
     modelText.innerHTML = `<strong>${m.name}</strong><span>${m.eq}</span>`;
+    setTuneSpec(brownianSpec(m));
   }
 
   // Release a burst of particles at a point: they spread out like heat
@@ -1410,7 +1563,8 @@
     const live = isLive();
     const h = hue + tone * 140;
     brownKick = Math.max(0, brownKick - dt * 1.5);
-    const temp = 1 + mood.level * 2 + brownKick * 2;
+    brownModel.temp = 1 + mood.level * 2 + brownKick * 2;
+    brownianValues(brownModel);
     brownModel.prepare?.(t);
 
     bctx.globalCompositeOperation = 'destination-out';
@@ -1430,7 +1584,7 @@
       for (let i = g; i < brown.length; i += BROWN_GROUPS) {
         const p = brown[i];
         const x0 = p.x, y0 = p.y;
-        if (brownModel.step(p, dt, temp)) {
+        if (brownModel.step(p, dt)) {
           bctx.moveTo(x0, y0);
           bctx.lineTo(p.x, p.y);
         }
@@ -1451,11 +1605,15 @@
   // path and a random colour scheme, so no two visits look the same.
   // About 1,500 particles are stepped with 4th-order Runge–Kutta plus an
   // Euler–Maruyama noise step; their fading trails draw the attractor.
-  // While it plays: the two parameters drift slowly at random, the bass
-  // bends the first and the mids bend the second (the label shows them live),
-  // the treble sets the noise σ, loudness makes time run faster, and beats
-  // do one of three things (a knot that unravels, a shock that knocks the
-  // whole cloud, or a jolt to a parameter). Click to drop a knot; drag to turn.
+  // The first parameter of each system runs from a calm value (a simple loop
+  // or spiral) to a chaotic one, crossing its bifurcations. Loudness, measured
+  // against the song's own quiet and loud levels, moves it along that path, so
+  // quiet passages draw calm orbits and loud ones break into chaos. The mids
+  // bend the second parameter, the treble sets the noise σ, beats knot, shock
+  // or jolt, and a sudden drop (quiet to loud) collapses the whole cloud into
+  // one point to rebuild from scratch. A click places a 3-D whirlpool force
+  // that bends every path passing near it while the button is held and fades
+  // over a few seconds after. Drag to turn the view.
   const ATTR_N = 1500;
   const ATTR_BINS = 6;
   const atrail = document.createElement('canvas');
@@ -1468,9 +1626,14 @@
   let attrCam = null;                          // random camera path for this visit
   let attrLook = null;                         // random colour scheme for this visit
   let attrBase = [], attrU = [], attrDrift = [], attrJolt = [], attrP = [];
+  let attrMusic = [], attrSigBase = 0.01, attrSigMusic = true;   // editable on the page
   const attrBandAvg = [0, 0];
   let attrKick = 0, attrShock = 0, attrLastKnot = 0, attrLabelAt = 0, attrSigma = 0;
   let attrSpeedAvg = 1;
+  let attrLvLo = 0, attrLvHi = 0.1;            // the song's quiet and loud levels
+  let attrEnergy = 0, attrLowAt = -99, attrLastCollapse = -99;
+  let attrVtyp = 1;                            // typical speed on the attractor
+  const attrForces = [];                       // whirlpools placed by clicks
 
   // Each model has two parameters, each with a range [lo, hi] in which it
   // stays chaotic. f(s, d, P) writes ds/dt into d using the values in P.
@@ -1479,7 +1642,7 @@
       name: 'Lorenz attractor',
       eq: 'ẋ = σ₀(y − x),  ẏ = x(ρ − z) − y,  ż = xy − βz',
       fixed: 'σ₀ = 10', start: [1, 1, 20], speed: 0.45, h: 0.006,
-      params: [{ sym: 'ρ', lo: 28, hi: 45, dp: 1 }, { sym: 'β', lo: 2, hi: 3.2, dp: 2 }],
+      params: [{ sym: 'ρ', lo: 19, hi: 40, dp: 1 }, { sym: 'β', lo: 2, hi: 3.2, dp: 2 }],
       f(s, d, P) {
         const [x, y, z] = s;
         d[0] = 10 * (y - x); d[1] = x * (P[0] - z) - y; d[2] = x * y - P[1] * z;
@@ -1491,7 +1654,7 @@
       fixed: 'b = 0.2', start: [1, 1, 0], speed: 2.6, h: 0.02,
       // Noise must not push z below 0: from there the system runs away
       fix(s) { if (s[2] < 0) s[2] = 0; },
-      params: [{ sym: 'c', lo: 5.7, hi: 9.5, dp: 2 }, { sym: 'a', lo: 0.17, hi: 0.23, dp: 3 }],
+      params: [{ sym: 'c', lo: 2.8, hi: 7, dp: 2 }, { sym: 'a', lo: 0.12, hi: 0.18, dp: 3 }],
       f(s, d, P) {
         const [x, y, z] = s;
         d[0] = -y - z; d[1] = x + P[1] * y; d[2] = 0.2 + z * (x - P[0]);
@@ -1501,7 +1664,7 @@
       name: 'Aizawa attractor',
       eq: 'ẋ = (z − b)x − dy,  ẏ = dx + (z − b)y,  ż = c + az − z³/3 − (x² + y²)(1 + ez) + fzx³',
       fixed: 'b = 0.7,  c = 0.6,  e = 0.25,  f = 0.1', start: [0.1, 0, 0], speed: 1.3, h: 0.01,
-      params: [{ sym: 'a', lo: 0.93, hi: 1.0, dp: 3 }, { sym: 'd', lo: 3.3, hi: 3.7, dp: 2 }],
+      params: [{ sym: 'a', lo: 0.7, hi: 0.97, dp: 3 }, { sym: 'd', lo: 3.3, hi: 3.7, dp: 2 }],
       f(s, d, P) {
         const [x, y, z] = s, a = P[0], w = P[1];
         d[0] = (z - 0.7) * x - w * y;
@@ -1513,7 +1676,7 @@
       name: 'Thomas’ cyclically symmetric attractor',
       eq: 'ẋ = sin(ky) − bx,  ẏ = sin(kz) − by,  ż = sin(kx) − bz',
       fixed: '', start: [0.1, 0, 0], speed: 5, h: 0.05,
-      params: [{ sym: 'b', lo: 0.15, hi: 0.21, dp: 4 }, { sym: 'k', lo: 0.9, hi: 1.1, dp: 3 }],
+      params: [{ sym: 'b', lo: 0.26, hi: 0.185, dp: 4 }, { sym: 'k', lo: 0.9, hi: 1.1, dp: 3 }],
       f(s, d, P) {
         const [x, y, z] = s, b = P[0], k = P[1];
         d[0] = Math.sin(k * y) - b * x; d[1] = Math.sin(k * z) - b * y; d[2] = Math.sin(k * x) - b * z;
@@ -1523,7 +1686,7 @@
       name: 'Halvorsen attractor',
       eq: 'ẋ = −ax − 4y − 4z − y²  (and cyclically for y, z)',
       fixed: '', start: [-1.48, -1.51, 2.04], speed: 0.9, h: 0.006,
-      params: [{ sym: 'a', lo: 1.27, hi: 1.5, dp: 3 }],
+      params: [{ sym: 'a', lo: 2.3, hi: 1.6, dp: 3 }],
       f(s, d, P) {
         const [x, y, z] = s, a = P[0];
         d[0] = -a * x - 4 * y - 4 * z - y * y;
@@ -1535,7 +1698,7 @@
       name: 'Chen attractor',
       eq: 'ẋ = a(y − x),  ẏ = (c − a)x − xz + cy,  ż = xy − bz',
       fixed: 'a = 35', start: [-0.1, 0.5, -0.6], speed: 0.3, h: 0.003,
-      params: [{ sym: 'c', lo: 23.5, hi: 27.5, dp: 2 }, { sym: 'b', lo: 2.5, hi: 3.5, dp: 2 }],
+      params: [{ sym: 'c', lo: 29.5, hi: 25, dp: 2 }, { sym: 'b', lo: 2.5, hi: 3.5, dp: 2 }],
       f(s, d, P) {
         const [x, y, z] = s, c = P[0];
         d[0] = 35 * (y - x); d[1] = (c - 35) * x - x * z + c * y; d[2] = x * y - P[1] * z;
@@ -1545,15 +1708,32 @@
 
   // One RK4 step of size h, in place
   const rk = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]], rtmp = [0, 0, 0];
+  // The system's own equations plus every click whirlpool. A whirlpool at P
+  // with axis n (the viewing direction when clicked) adds a swirl around n and
+  // a slight pull toward P, strongest at distance rad and fading beyond it:
+  //   g = exp(−|r|²/2rad²),  r = X − P,  F = A·g/rad · (n × r − 0.35 r)
+  function attrF(m, s, d, P) {
+    m.f(s, d, P);
+    for (const F of attrForces) {
+      const rx = s[0] - F.P[0], ry = s[1] - F.P[1], rz = s[2] - F.P[2];
+      const r2 = rx * rx + ry * ry + rz * rz;
+      if (r2 > F.rad2 * 12) continue;
+      const k = F.amp * F.life * Math.exp(-r2 / (2 * F.rad2)) / F.rad;
+      const [nx, ny, nz] = F.n;
+      d[0] += k * (F.sign * (ny * rz - nz * ry) - 0.35 * rx);
+      d[1] += k * (F.sign * (nz * rx - nx * rz) - 0.35 * ry);
+      d[2] += k * (F.sign * (nx * ry - ny * rx) - 0.35 * rz);
+    }
+  }
   function rk4(m, s, h, P) {
     const [k1, k2, k3, k4] = rk;
-    m.f(s, k1, P);
+    attrF(m, s, k1, P);
     for (let i = 0; i < 3; i++) rtmp[i] = s[i] + k1[i] * h / 2;
-    m.f(rtmp, k2, P);
+    attrF(m, rtmp, k2, P);
     for (let i = 0; i < 3; i++) rtmp[i] = s[i] + k2[i] * h / 2;
-    m.f(rtmp, k3, P);
+    attrF(m, rtmp, k3, P);
     for (let i = 0; i < 3; i++) rtmp[i] = s[i] + k3[i] * h;
-    m.f(rtmp, k4, P);
+    attrF(m, rtmp, k4, P);
     for (let i = 0; i < 3; i++) s[i] += (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]) * h / 6;
   }
 
@@ -1613,9 +1793,11 @@
     do m = ATTR_MODELS[(Math.random() * ATTR_MODELS.length) | 0];
     while (m === attrModel && ATTR_MODELS.length > 1);
     attrModel = m;
+    attrForces.length = 0;
     const n = m.params.length;
-    attrBase = Array.from({ length: n }, () => 0.1 + Math.random() * 0.6);
+    randomizeAttractor();
     attrU = attrBase.slice();
+    attrU[0] = 1;   // trace the reference at the chaotic end: the largest shape
     attrDrift = Array.from({ length: n }, () => 0);
     attrJolt = Array.from({ length: n }, () => 0);
     attrP = new Array(n);
@@ -1635,6 +1817,12 @@
     attrR = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 * 0.8 || 1;
     attrC0 = attrC.slice();
     attrR0 = attrR;
+    attrVtyp = 0;
+    const dv = [0, 0, 0];
+    for (const r of ref) { m.f(r, dv, attrP); attrVtyp += Math.hypot(dv[0], dv[1], dv[2]); }
+    attrVtyp = attrVtyp / ref.length || 1;
+    attrU[0] = attrBase[0];
+    attrParams();
 
     attrCam = {
       spin: (Math.random() < 0.5 ? -1 : 1) * (0.03 + Math.random() * 0.06),
@@ -1659,9 +1847,12 @@
     attrKick = attrShock = 0;
     attrSpeedAvg = 1;
     attrBandAvg[0] = mood.bass; attrBandAvg[1] = mood.mid;
+    attrLvLo = mood.level; attrLvHi = mood.level + 0.1;
+    attrEnergy = 0; attrLowAt = -99;
     actx2.clearRect(0, 0, atrail.width, atrail.height);
     attrLabelAt = 0;
     modelText.innerHTML = `<strong>${m.name}</strong><span>${m.eq}  + σ dW</span><span id="attrParam"></span>`;
+    setTuneSpec(attractorSpec());
   }
 
   // A tight knot of particles around one point. Chaos pulls them apart
@@ -1675,9 +1866,57 @@
       p.jump = true;
     }
   }
-  // Each beat does one of three things, so beats never look the same twice
+  // Random resting values: the first parameter near calm (so the music has
+  // room to push it toward chaos), the second anywhere in its range, and a
+  // small noise level. Everything follows the music until switched off.
+  function randomizeAttractor() {
+    const n = attrModel.params.length;
+    attrBase = Array.from({ length: n }, (_, i) => (i === 0 ? Math.random() * 0.2 : 0.1 + Math.random() * 0.6));
+    attrMusic = Array.from({ length: n }, () => true);
+    attrSigBase = 0.005 + Math.random() * 0.015;
+    attrSigMusic = true;
+  }
+  function attractorSpec() {
+    const m = attrModel;
+    const rows = m.params.map((q, i) => ({
+      sym: q.sym,
+      desc: i === 0 ? 'calm ↔ chaos (bass and loudness)' : 'shape (mid frequencies)',
+      note: i === 0 ? `calm at ${q.lo}, chaos at ${q.hi}` : '',
+      lo: q.lo, hi: q.hi, dp: q.dp,
+      get: () => q.lo + (q.hi - q.lo) * attrBase[i],
+      set: (v) => { attrBase[i] = (v - q.lo) / (q.hi - q.lo); },
+      live: () => attrP[i],
+      music: { get: () => attrMusic[i], set: (on) => { attrMusic[i] = on; } },
+    }));
+    rows.push({
+      sym: 'σ', desc: 'noise (treble)', lo: 0, hi: 0.1, dp: 3,
+      get: () => attrSigBase,
+      set: (v) => { attrSigBase = v; },
+      live: () => attrSigma,
+      music: { get: () => attrSigMusic, set: (on) => { attrSigMusic = on; } },
+    });
+    return { params: rows, randomize: randomizeAttractor };
+  }
+
+  // Collapse: every particle into one tiny ball, which then rebuilds the
+  // whole attractor (the butterfly effect at full scale)
+  function attrCollapse(t) {
+    attrLastCollapse = t;
+    const q = attr[(Math.random() * attr.length) | 0];
+    const c = attrBad(q.s) ? attrC0 : q.s.slice();
+    for (const p of attr) {
+      for (let a = 0; a < 3; a++) p.s[a] = c[a] + gauss() * attrR * 0.003;
+      p.hot = 0.3;
+      p.jump = true;
+    }
+    attrKick = 1;
+    attrShock = 1;
+  }
+  // Each beat does one of three things, so beats never look the same twice.
+  // A very strong moment (loud for this song) sometimes collapses the cloud.
   function beatAttractor(t) {
     attrKick = 1;
+    if (attrEnergy > 0.85 && t - attrLastCollapse > 10 && Math.random() < 0.3) { attrCollapse(t); return; }
     const r = Math.random();
     if (r < 0.45 && t - attrLastKnot > 0.5) {
       attrLastKnot = t;
@@ -1695,7 +1934,8 @@
       attrJolt[i] = (Math.random() < 0.5 ? -1 : 1) * (0.25 + Math.random() * 0.25);
     }
   }
-  // Click: drop a knot on the particle drawn nearest the click
+  // Click: place a whirlpool force on the particle drawn nearest the click
+  // (with a small glowing knot to show where), held while the button is down
   function knotAttractorAt(x, y) {
     let best = null, bd = Infinity;
     for (let i = 0; i < attr.length; i += 2) {
@@ -1704,7 +1944,18 @@
       const d = (p.sx - x) ** 2 + (p.sy - y) ** 2;
       if (d < bd) { bd = d; best = p; }
     }
-    if (best) attrKnot(best.s, 160);
+    if (!best) return;
+    const n = [sy0 * cp0, cy0 * cp0, sp0];   // the viewing direction, in model space
+    attrForces.push({
+      P: best.s.slice(), n, sign: Math.random() < 0.5 ? -1 : 1,
+      rad: attrR0 * 0.22, rad2: (attrR0 * 0.22) ** 2,
+      amp: 3.5 * attrVtyp / 0.6, life: 1, held: true,
+    });
+    if (attrForces.length > 4) attrForces.shift();
+    attrKnot(best.s, 80);
+  }
+  function attrReleaseForces() {
+    for (const F of attrForces) F.held = false;
   }
   function dragAttractor(dx, dy) {
     attrYaw += dx * 0.006;
@@ -1723,19 +1974,42 @@
     // walk), the music and beat jolts. The music is measured against the
     // song's own running average, so the parameter swings when the bass (or
     // the mids) rise and fall instead of sitting at one end in a bassy song.
+    // First parameter: where the loudness sits between this song's quiet and
+    // loud levels (0 = calm end, 1 = chaotic end), with the bass adding punch
+    const lv = live ? mood.level : 0;
+    attrLvLo = follow(attrLvLo, lv, 0.05, 1.5, dt);
+    attrLvHi = follow(attrLvHi, lv, 1.5, 0.05, dt);
+    attrEnergy = live ? Math.min(1, Math.max(0, (lv - attrLvLo) / Math.max(0.12, attrLvHi - attrLvLo))) : 0;
+    if (attrEnergy < 0.3) attrLowAt = t;
+    // A drop: quiet to loud within 1.5 s collapses the cloud
+    if (live && attrEnergy > 0.75 && t - attrLowAt < 1.5 && t - attrLastCollapse > 6) attrCollapse(t);
     const bands = [mood.bass, mood.mid];
     for (let i = 0; i < attrU.length; i++) {
       attrBandAvg[i] = follow(attrBandAvg[i], live ? bands[i] : 0, 0.25, 0.2, dt);
-      const music = live ? 0.2 * attrBandAvg[i] + 2.2 * (bands[i] - attrBandAvg[i]) : 0;
+      const dev = live ? bands[i] - attrBandAvg[i] : 0;
+      const music = live ? 0.2 * attrBandAvg[i] + 2.2 * dev : 0;
       attrDrift[i] += -0.1 * attrDrift[i] * dt + 0.08 * Math.sqrt(dt) * gauss();
-      attrDrift[i] = Math.max(-0.4, Math.min(0.4, attrDrift[i]));
+      attrDrift[i] = Math.max(i === 0 ? -0.12 : -0.4, Math.min(i === 0 ? 0.12 : 0.4, attrDrift[i]));
       attrJolt[i] *= Math.exp(-1.5 * dt);
-      const target = Math.min(1, Math.max(0, attrBase[i] + attrDrift[i] + music + attrJolt[i]));
-      attrU[i] = follow(attrU[i], target, 1.5, 0.6, dt);
+      // With Music off the parameter sits exactly at its slider value. The
+      // first parameter's music pushes from the resting value toward chaos.
+      const push = i === 0 ? (1 - attrBase[i]) * 0.9 * attrEnergy + 0.8 * dev : music;
+      const target = attrMusic[i]
+        ? Math.min(1, Math.max(0, attrBase[i] + attrDrift[i] + push + attrJolt[i]))
+        : attrBase[i];
+      attrU[i] = attrMusic[i] ? follow(attrU[i], target, 1.0, 0.5, dt) : follow(attrU[i], target, 6, 6, dt);
     }
     attrParams();
+    // Click whirlpools stay while held, then fade over about 3 s
+    for (let i = attrForces.length - 1; i >= 0; i--) {
+      const F = attrForces[i];
+      if (!F.held) F.life -= dt / 3;
+      if (F.life <= 0) attrForces.splice(i, 1);
+    }
     // Treble and beats set the noise strength
-    attrSigma = follow(attrSigma, 0.01 + (live ? mood.treble * 0.05 : 0) + attrKick * 0.035, 4, 1, dt);
+    attrSigma = attrSigMusic
+      ? follow(attrSigma, attrSigBase + (live ? mood.treble * 0.05 : 0) + attrKick * 0.035, 4, 1, dt)
+      : attrSigBase;
 
     // Camera: random spin, wandering tilt and roll; bass and beats breathe the zoom
     const c = attrCam;
@@ -1785,7 +2059,7 @@
     if (isFinite(blo[0])) {
       for (let a = 0; a < 3; a++) attrC[a] = follow(attrC[a], (blo[a] + bhi[a]) / 2, 0.4, 0.4, dt);
       const half = Math.hypot(bhi[0] - blo[0], bhi[1] - blo[1], bhi[2] - blo[2]) / 2;
-      attrR = follow(attrR, Math.min(attrR0 * 1.8, Math.max(attrR0 * 0.5, half * 0.8)), 1.2, 0.25, dt);
+      attrR = follow(attrR, Math.min(attrR0 * 1.8, Math.max(attrR0 * 0.3, half * 0.8)), 1.2, 0.25, dt);
     }
 
     // Sort into colour bins: by spectrum group, by speed, or by height
@@ -1836,6 +2110,22 @@
 
     ctx.globalCompositeOperation = 'source-over';
     ctx.drawImage(atrail, 0, 0, W, H);
+
+    // Each click whirlpool shows as a faint ring that fades with its strength
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineWidth = 1.2;
+    for (const F of attrForces) {
+      const q = { s: F.P };
+      project(q);
+      const r = F.rad * attrScale;
+      ctx.strokeStyle = `hsla(${h + 30}, 70%, 85%, ${0.3 * F.life})`;
+      ctx.beginPath();
+      ctx.arc(q.sx, q.sy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(q.sx, q.sy, r * 0.12, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     // Bright heads on the near side twinkle with the treble
     ctx.globalCompositeOperation = 'lighter';
@@ -2115,6 +2405,7 @@
     if (name === 'brownian') pickBrownianModel();
     if (name === 'life') pickLifeRule();
     if (name === 'attractor') pickAttractor();
+    if (name !== 'brownian' && name !== 'attractor') setTuneSpec(null);
     modelLabel.classList.toggle('show', name === 'brownian' || name === 'life' || name === 'attractor');
   }
   // The refresh button (and M) swaps the equation or rule but keeps the scene
@@ -2291,7 +2582,7 @@
       spawnSparks(e.clientX, e.clientY, 4, hue + 30, 0.6);
     }
   });
-  const endPointer = () => { pointerDown = false; dragFrom = null; };
+  const endPointer = () => { pointerDown = false; dragFrom = null; attrReleaseForces(); };
   canvas.addEventListener('pointerup', endPointer);
   canvas.addEventListener('pointercancel', endPointer);
 
@@ -2386,6 +2677,7 @@
     }
     // Safety net: keep the play button in step even if a media event was missed
     if (shownPlaying === audio.paused) syncPlayIcon();
+    if (frame % 12 === 0) updateParamPanel();
     if (++frame % 10 === 0) {
       document.documentElement.style.setProperty('--accent', `hsl(${(hue + 30) % 360} 70% 72%)`);
     }
